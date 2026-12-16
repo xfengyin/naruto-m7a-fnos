@@ -11,6 +11,8 @@
 #   4) panel.sock 与 127.0.0.1:<port> 都在 LISTEN
 #   5) 网关前缀可用：/app/com.naruto.fnos/ 与 /app/com.naruto.fnos/api/config 均 200
 #      且 base_path == /app/com.naruto.fnos（这正是 0.1.2 缺的、导致用户 404 白屏的那条）
+#   5b) 无尾斜杠入口 /app/com.naruto.fnos 必须 301 -> 带斜杠版本
+#      （0.1.3 缺这条：页面 200 但相对资源解析错位 → 用户点开即 Not Found）
 #   6) secret 文件 0600（只 stat，不读内容）
 #
 # 退出码：0 全过 / 1 有不达标 / 2 自检自身不可用（SELF-ERROR，不冒充通过）
@@ -124,6 +126,17 @@ except Exception: print("<parse-error>")' 2>/dev/null)
         ok "base_path=$base"
     else
         bad "base_path=$base（应为 $PREFIX）"
+    fi
+    # 5b) 无尾斜杠入口：精确等于 PREFIX 的 GET/HEAD 必须 301 -> PREFIX/
+    #     （0.1.3 缺这条：页面 200 但相对资源解析到 /app/assets/* 全 404 → 白屏/Not Found）
+    redir=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --unix-socket "$SOCK" \
+                -H "Host: localhost" -I "http://localhost$PREFIX" --max-time 5 2>/dev/null)
+    code=${redir%%|*}
+    loc=${redir#*|}
+    if [ "$code" = "301" ] && case "$loc" in *"/$PREFIX/"*) true ;; *) false ;; esac; then
+        ok "无尾斜杠 $PREFIX -> 301（Location: $loc）"
+    else
+        bad "无尾斜杠 $PREFIX -> ${redir:-<无响应>}（应为 301 → $PREFIX/，用户点入口会 Not Found）"
     fi
     rm -f "$TMPOUT"
 fi

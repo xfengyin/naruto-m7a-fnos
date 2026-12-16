@@ -42,6 +42,15 @@ class OkTransport:
     def click(self, x: int, y: int) -> None:
         pass
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes:
+        return PNG
+
+    def navigate(self, url: str) -> None:
+        pass
+
+    def evaluate(self, expression: str) -> object:
+        return None
+
 
 class CrashTransport(OkTransport):
     def capture(self) -> tuple[bytes, tuple[int, int], tuple[int, int, int, int]]:

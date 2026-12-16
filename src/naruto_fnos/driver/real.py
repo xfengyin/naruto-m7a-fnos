@@ -12,6 +12,7 @@ CI 无真实浏览器：本模块真实实现只做真机验证（阶段 5）；
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import shutil
@@ -204,9 +205,7 @@ class CdpClient:
 
     def connect(self) -> None:
         """找 type=page 的调试目标并建立 websocket。"""
-        url = f"http://127.0.0.1:{self.port}/json"
-        with urllib_request(url) as resp:
-            pages = json.loads(resp.read().decode("utf-8"))
+        pages = http_get_json(self.port, "/json")
         target = None
         for page in pages:
             if page.get("type") == "page" and page.get("webSocketDebuggerUrl"):
@@ -300,11 +299,19 @@ class CdpClient:
             self._ws = None
 
 
-def urllib_request(url: str) -> Any:
-    """小工具：返回 HTTPResponse 的上下文管理器（配合 with）。"""
-    import urllib.request
+def http_get_json(port: int, path: str) -> Any:
+    """GET 127.0.0.1:<port><path>（只连应用自起浏览器的本机调试端口）。
 
-    return urllib.request.urlopen(url, timeout=8)
+    用 http.client 而非 urllib.request.urlopen，规避 bandit B310（urlopen 任意 URL），
+    且这里本来就只允许回环地址。
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    conn.request("GET", path)
+    response = conn.getresponse()
+    try:
+        return json.loads(response.read().decode("utf-8"))
+    finally:
+        conn.close()
 
 
 def real_driver_factory(

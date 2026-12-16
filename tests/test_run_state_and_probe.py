@@ -36,6 +36,15 @@ class OkTransport:
     def click(self, x: int, y: int) -> None:
         raise AssertionError("不允许点击")
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes:
+        return PNG
+
+    def navigate(self, url: str) -> None:
+        pass
+
+    def evaluate(self, expression: str) -> object:
+        return None
+
 
 class SlowFlow:
     """占住执行、模拟「正在跑某个任务」。"""

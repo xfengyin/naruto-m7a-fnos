@@ -14,7 +14,7 @@ from naruto_fnos import app as app_module
 from naruto_fnos.driver import flags
 from naruto_fnos.driver.chromium import ChromiumDriver
 from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE, FrameStore
-from naruto_fnos.panel.server import build_server
+from naruto_fnos.panel.server import serve_in_thread
 from naruto_fnos.session import layers
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 16
@@ -49,8 +49,8 @@ class CrashTransport(OkTransport):
 
 
 def serve(app: app_module.AppContext) -> tuple[Any, int]:
-    """测试里用 0 号端口，避免与真实面板端口冲突。"""
-    server = build_server(app.panel, host="127.0.0.1", port=0)
+    """起一个后台服务线程（0 号端口避免冲突）；返回 server 与端口。"""
+    server, _thread = serve_in_thread(app.panel, host="127.0.0.1", port=0)
     return server, int(server.server_address[1])
 
 

@@ -995,9 +995,11 @@ def build_server(
     return server
 
 
-def serve_in_thread(ctx: PanelContext) -> tuple[PanelServer, threading.Thread]:
+def serve_in_thread(
+    ctx: PanelContext, host: str | None = None, port: int | None = None
+) -> tuple[PanelServer, threading.Thread]:
     """测试用：后台起服务线程，返回 (server, thread) 以便关闭。"""
-    server = build_server(ctx)
+    server = build_server(ctx, host=host, port=port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread

@@ -33,6 +33,14 @@ PANEL_HOST = "127.0.0.1"
 ENTRY_MODE_SOCKET = "socket"
 ENTRY_MODE_PORT = "port"
 
+# 面板认证模式（用户 2026-12-16 要求取消登录密码；认证代码保留为可开启开关）。
+AUTH_MODE_OFF = "off"
+AUTH_MODE_LOCAL_ONLY = "local_only"
+AUTH_MODE_ALWAYS = "always"
+AUTH_MODES: tuple[str, ...] = (AUTH_MODE_OFF, AUTH_MODE_LOCAL_ONLY, AUTH_MODE_ALWAYS)
+DEFAULT_AUTH_MODE = AUTH_MODE_OFF
+E_AUTH_MODE_INVALID = "auth_mode_invalid"
+
 SOURCE_PANEL = "panel"
 SOURCE_APPCENTER = "appcenter"
 
@@ -256,6 +264,7 @@ class PanelConfig:
     entry_mode: str
     needs_restart: bool
     path: Path
+    auth_mode: str = DEFAULT_AUTH_MODE
 
     def as_dict(self) -> dict[str, Any]:
         """GET /api/config 的 panel 段（不含任何密钥）。"""
@@ -272,7 +281,27 @@ class PanelConfig:
             "port_source": self.port_source,
             "port_error": self.port_error,
             "entry_mode": self.entry_mode,
+            "auth_mode": self.auth_mode,
         }
+
+
+def auth_mode(data_dir: Path) -> str:
+    """读认证模式；缺失或非法一律回落 off（用户要求的出厂默认）。"""
+    raw = read_settings_raw(data_dir)
+    auth = raw.get("auth")
+    value = auth.get("mode") if isinstance(auth, dict) else None
+    return value if value in AUTH_MODES else DEFAULT_AUTH_MODE
+
+
+def set_auth_mode(data_dir: Path, mode: str) -> str:
+    """写认证模式（只接受三态之一）。"""
+    if mode not in AUTH_MODES:
+        raise ConfigError(f"auth.mode 只能是 {', '.join(AUTH_MODES)}")
+    raw = read_settings_raw(data_dir)
+    raw["schema_version"] = SETTINGS_SCHEMA_VERSION
+    raw["auth"] = {"mode": mode}
+    _write_settings(data_dir, raw)
+    return mode
 
 
 def load_panel_config(data_dir: Path, running_port: int | None = None) -> PanelConfig:
@@ -304,6 +333,7 @@ def load_panel_config(data_dir: Path, running_port: int | None = None) -> PanelC
         entry_mode=mode,
         needs_restart=port != effective_running,
         path=settings_path(data_dir),
+        auth_mode=auth_mode(data_dir),
     )
 
 

@@ -101,14 +101,16 @@ def test_startup_hardens_preexisting_0700_secrets(tmp_path: Path) -> None:
     ],
 )
 def test_api_requires_auth(panel: tuple[PanelContext, PanelServer], path: str) -> None:
-    _ctx, server = panel
+    ctx, server = panel
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_ALWAYS)
     status, body, _headers = request(server, "GET", path)
     assert status == 401
     assert body["error"]["code"] == "unauthorized"
 
 
 def test_wrong_password_is_rejected(panel: tuple[PanelContext, PanelServer]) -> None:
-    _ctx, server = panel
+    ctx, server = panel
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_ALWAYS)
     status, body, headers = request(
         server, "POST", "/api/auth/login", body={"password": "wrong-pass"}
     )
@@ -225,6 +227,7 @@ def test_live_returns_not_ready(panel: tuple[PanelContext, PanelServer]) -> None
 
 def test_password_change_invalidates_old_session(panel: tuple[PanelContext, PanelServer]) -> None:
     ctx, server = panel
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_ALWAYS)
     old_password = (ctx.data_dir / "initial_password.txt").read_text(encoding="utf-8").strip()
     cookie = login(panel)
 
@@ -252,6 +255,7 @@ def test_password_change_invalidates_old_session(panel: tuple[PanelContext, Pane
 
 def test_initial_password_is_shown_once(panel: tuple[PanelContext, PanelServer]) -> None:
     ctx, server = panel
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_ALWAYS)
     status, body, _headers = request(server, "GET", "/")
     assert status == 401
     first = body.decode("utf-8") if isinstance(body, bytes) else body

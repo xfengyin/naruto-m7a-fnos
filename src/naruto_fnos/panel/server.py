@@ -133,6 +133,31 @@ def read_json_file(path: Path, default: Any) -> Any:
         return default
 
 
+def auth_required(mode: str, client_ip: str, forwarded_for: str | None) -> bool:
+    """按 auth.mode 判断本次请求是否需要凭据。
+
+    - off：一律不需要（用户要求的出厂默认）
+    - local_only：只有「回环直连且没有经过反代」的请求免密；经 FNOS 入口
+      （socket 网关/端口映射会带 X-Forwarded-For）进来的请求仍要密码
+    - always：一律需要
+    """
+    if mode == config.AUTH_MODE_OFF:
+        return False
+    if mode == config.AUTH_MODE_LOCAL_ONLY:
+        direct = client_ip in ("127.0.0.1", "::1") and not forwarded_for
+        return not direct
+    return True
+
+
+def auth_warning(mode: str) -> str | None:
+    """免密时必须显式告知用户的风险文案（自检页/README/启动日志同源）。"""
+    if mode == config.AUTH_MODE_OFF:
+        return "当前免密：任何能打开该入口的人都能操作本应用（含触发任务、改端口、看画面）"
+    if mode == config.AUTH_MODE_LOCAL_ONLY:
+        return "本机直连免密；经 FNOS 入口（含 FN Connect）访问仍需密码"
+    return None
+
+
 def parse_cookies(header: str) -> dict[str, str]:
     """解析 Cookie 头。"""
     cookies: dict[str, str] = {}
@@ -246,6 +271,14 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _authenticated(self) -> bool:
         return self.ctx.sessions.touch(self._token())
 
+    def _authorized(self) -> bool:
+        """按 auth.mode 判定；免密模式下不再要求登录态。"""
+        mode = config.auth_mode(self.ctx.data_dir)
+        forwarded = self.headers.get("X-Forwarded-For")
+        if not auth_required(mode, self._client_ip(), forwarded):
+            return True
+        return self._authenticated()
+
     def _read_json(self) -> tuple[dict[str, Any] | None, int]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -296,7 +329,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         ctx = self.ctx
 
         if path in ("/", "/index.html"):
-            if self._authenticated():
+            if self._authorized():
                 if self._serve_static("index.html"):
                     return
                 self._send(200, dashboard_html(), "text/html; charset=utf-8")
@@ -321,7 +354,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in ("/api/auth/login", "/api/login"):
             self._error(405, "method_not_allowed", "请用 POST 登录")
             return
-        if not self._authenticated():
+        if not self._authorized():
             self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
             return
 
@@ -378,7 +411,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path != "/api/config/panel":
             self._error(404, "not_found", "接口不存在")
             return
-        if not self._authenticated():
+        if not self._authorized():
             self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
             return
         payload, status = self._read_json()
@@ -416,7 +449,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path in ("/api/auth/login", "/api/login"):
             self._handle_login()
             return
-        if not self._authenticated():
+        if not self._authorized():
             self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
             return
 
@@ -495,6 +528,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 "source": panel.port_source,
             },
             "port_error": panel.port_error,
+            "auth_mode": panel.auth_mode,
+            "auth_warning": auth_warning(panel.auth_mode),
             "fnos_entry": {"reachable": None, "note": "阶段 5 实机验收后回填，null 表示未检测"},
             "sessions": self.ctx.sessions.count(),
             "version": self.ctx.version,
@@ -809,9 +844,13 @@ def main() -> int:
     """面板进程入口：日志必打实际绑定地址、端口来源与配置路径。"""
     ctx = build_context()
     panel = ctx.panel()
+    warning = auth_warning(panel.auth_mode)
+    if warning:
+        append_event(ctx, f"warn: {warning}")
     append_event(
         ctx,
-        f"startup version={ctx.version} bind={panel.host} port={panel.port} "
+        f"startup version={ctx.version} auth_mode={panel.auth_mode} "
+        f"bind={panel.host} port={panel.port} "
         f"port_source={panel.port_source} entry_mode={panel.entry_mode} "
         f"config={panel.path} cookie={auth.COOKIE_NAME}",
     )

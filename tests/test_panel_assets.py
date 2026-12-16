@@ -22,7 +22,14 @@ API_JS = PANEL / "assets" / "api.js"
 INDEX = PANEL / "index.html"
 FIRST_RUN = PANEL / "first-run.html"
 
-FRONTEND_FILES = [APP_JS, API_JS, INDEX, FIRST_RUN, PANEL / "login.html", PANEL / "assets" / "style.css"]
+FRONTEND_FILES = [
+    APP_JS,
+    API_JS,
+    INDEX,
+    FIRST_RUN,
+    PANEL / "login.html",
+    PANEL / "assets" / "style.css",
+]
 
 
 def _read(path: Path) -> str:
@@ -75,7 +82,9 @@ def test_no_client_side_secret_storage() -> None:
     for path in (APP_JS, API_JS, PANEL / "login.html", FIRST_RUN):
         text = _strip_html_comments(_read(path))
         for token in forbidden:
-            assert token not in text, f"{path.relative_to(ROOT)} 里出现 {token}；面板不得在浏览器侧存会话或密码"
+            assert token not in text, (
+                f"{path.relative_to(ROOT)} 里出现 {token}；面板不得在浏览器侧存会话或密码"
+            )
 
 
 def test_no_innerhtml_with_data() -> None:
@@ -90,9 +99,7 @@ def test_first_run_password_template_is_a_placeholder() -> None:
     marker = re.search(r'id="pw">([^<]+)<', text)
     assert marker, "首启页缺少密码展示节点"
     value = marker.group(1)
-    assert value == "__INITIAL_PASSWORD_PLACEHOLDER__", (
-        f"首启页密码位不是模板占位：{value!r}"
-    )
+    assert value == "__INITIAL_PASSWORD_PLACEHOLDER__", f"首启页密码位不是模板占位：{value!r}"
 
 
 def test_login_page_posts_to_relative_endpoint() -> None:

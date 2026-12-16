@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config
-from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE
+from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE, FrameStore
 from naruto_fnos.panel import admin, auth, guards
 from naruto_fnos.panel.qr import (
     STATE_PENDING_SCAN,
@@ -32,6 +32,7 @@ from naruto_fnos.panel.qr import (
     RateLimited,
     ScanPending,
 )
+from naruto_fnos.session.layers import SessionManager
 
 APPNAME = "com.naruto.fnos"
 MAX_BODY_BYTES = 64 * 1024
@@ -82,8 +83,8 @@ class PanelContext:
     qr: QrTracker = field(default_factory=QrTracker)
     limiter: admin.ConfirmLimiter = field(default_factory=admin.ConfirmLimiter)
     # 由 app.build_app 注入：两层会话、最新帧、驱动状态（可为 None / 空）。
-    session: Any = None
-    frames: Any = None
+    session: SessionManager | None = None
+    frames: FrameStore | None = None
     driver_status: str = "not_started"
     driver_reason: str | None = None
     # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）

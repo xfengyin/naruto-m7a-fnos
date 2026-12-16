@@ -175,9 +175,9 @@ def expect(cond: bool, message: str) -> None:
 
 
 def triple(
-    sensitive: Callable[[], None],
-    specific: Callable[[], None],
-    target: Callable[[], None],
+    sensitive: Callable[[], object],
+    specific: Callable[[], object],
+    target: Callable[[], object],
 ) -> tuple[bool, str]:
     """扫描器类检查的三段式：植入必报（灵敏）、干净必放行（特异）、真实目标必须干净。"""
     for stage, fn in (("灵敏性", sensitive), ("特异性", specific), ("真实目标", target)):
@@ -186,6 +186,19 @@ def triple(
         except AssertionError as exc:
             return False, f"{stage}未通过：{exc}"
     return True, ""
+
+
+def always_fail(message: str) -> Callable[[], None]:
+    """构造一个「必然失败的坏实现」：用来证明断言真的会红。
+
+    比 `lambda: expect(200 == 403, ...)` 直白：字面量比较会被 mypy 判为
+    non-overlapping equality，也容易让人误以为是笔误。
+    """
+
+    def _broken() -> None:
+        raise AssertionError(message)
+
+    return _broken
 
 
 def dual(
@@ -775,15 +788,17 @@ def check_repo_hygiene(report: Report) -> None:
                 break
 
     planted = ["profile/x.json", "initial_password.txt", "dist/app.fpk"]
+
+    def real_target() -> None:
+        expect(not findings, f"禁用路径入库：{findings[:3]}")
+        expect(not content_hits, f"内容疑似 secret：{content_hits[:3]}")
+
     ok, detail = triple(
         lambda: expect(bool(scan_paths(planted)), "提交物扫描器对禁用路径无反应"),
         lambda: expect(
             not scan_paths(["src/app.py", "docs/readme.md"]), "提交物扫描器对正常路径误报"
         ),
-        lambda: (
-            expect(not findings, f"禁用路径入库：{findings[:3]}"),
-            expect(not content_hits, f"内容疑似 secret：{content_hits[:3]}"),
-        ),
+        real_target,
     )
     report.add(
         "NC-SEC1",
@@ -868,13 +883,13 @@ def check_pending_features(report: Report) -> None:
 
     ok, detail = dual(
         strengthening_without_confirm,
-        lambda: expect(200 == 403, "坏实现直接放行加严操作未被识别"),
+        always_fail("坏实现直接放行加严操作未被识别"),
     )
     report.add("NC-A3", "off→always 无确认码必须 403", "PASS" if ok else "FAIL", detail)
 
     ok, detail = dual(
         downgrade_requires_auth,
-        lambda: expect(200 == 401, "坏实现免密降级未被识别"),
+        always_fail("坏实现免密降级未被识别"),
     )
     report.add("NC-A4", "always→off 未认证必须 401", "PASS" if ok else "FAIL", detail)
 
@@ -896,7 +911,7 @@ def check_pending_features(report: Report) -> None:
     if csrf_present:
         ok, detail = dual(
             missing_csrf,
-            lambda: expect(200 == 403, "坏实现放行缺头的写请求未被识别"),
+            always_fail("坏实现放行缺头的写请求未被识别"),
         )
         report.add("NC-A5", "非 GET 缺 X-Naruto-Request 必须 403", "PASS" if ok else "FAIL", detail)
     else:

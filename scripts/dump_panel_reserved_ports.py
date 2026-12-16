@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
     FIXTURE.write_text(text, encoding="utf-8")
     FIXTURE.chmod(0o644)
-    print(f"WROTE {FIXTURE} ({len(payload()['reserved_ports'])} ports)")
+    ports = payload()["reserved_ports"]
+    print(f"WROTE {FIXTURE} ({len(ports)} ports)")
     return 0
 
 

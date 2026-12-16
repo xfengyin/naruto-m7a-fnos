@@ -2,6 +2,9 @@ name: CI
 
 # 真相源是 GitHub（tier-github）；构建与测试只在 CI 跑，不在 FNOS 宿主装业务工具链。
 # FPK 打包（fnpack）依赖 FNOS 环境，不在 CI 里做，见 packaging/README.md。
+#
+# 门禁清单与归属见 docs/test-gates.md；负控脚本 scripts/gate_negative_controls.py 会用
+# 「故意写坏的输入」证明每条检查真的会红，而不是永远绿。
 
 on:
   push:
@@ -47,7 +50,7 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +71,123 @@ jobs:
       - name: Run tests
         run: python -m pytest -v
 
+      - name: Run tests with coverage
+        # 覆盖率门禁只在 3.11 腿上算（两腿数字相同，重复跑没意义）。
+        # 阈值必须是实测值向下取整，且只能升不能降；先出报告，测出数字后在同一 PR 里写成实数。
+        if: matrix.python-version == '3.11'
+        run: |
+          python -m pytest -q \
+            --cov=src \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml
+          python - <<'PYCOV'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("coverage.xml").getroot()
+          rate = float(root.get("line-rate", "0")) * 100
+          print("COVERAGE-LINE-RATE: %.2f%%" % rate)
+          PYCOV
+
+      - name: Upload coverage report
+        if: matrix.python-version == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 14
+
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Bandit source scan
+        # 退出码即判据：>=medium 严重度/置信度的问题 → 非零 → 红。
+        run: |
+          set +e
+          python -m bandit -r src -q --severity-level=medium --confidence-level=medium
+          rc=$?
+          echo "bandit exit code = $rc"
+          exit $rc
+
+      - name: Verify bandit gate can fail (negative control)
+        run: |
+          probe=$(mktemp -d)
+          printf '%s\n' \
+            'import subprocess' \
+            'password = "hunter2"' \
+            'def bad(text):' \
+            '    return eval(text)' \
+            'def sh(cmd):' \
+            '    return subprocess.Popen(cmd, shell=True)' \
+            > "$probe/planted.py"
+          if python -m bandit -r "$probe" -q --severity-level=medium --confidence-level=medium > "$probe/out.txt" 2>&1; then
+            echo "::error::bandit 门禁失效：对必然违规的输入没有报错"
+            cat "$probe/out.txt"
+            exit 1
+          fi
+          echo "negative control OK：bandit 对植入的违规样本返回非零"
+
+      - name: Dependency audit
+        run: python -m pip_audit --progress-spinner=off --timeout=60
+
+      - name: Verify dependency audit can fail (negative control)
+        run: |
+          # pyyaml==5.3.1 在漏洞库里有已知漏洞，--disable-pip --no-deps 只查库、不解析不安装
+          printf 'pyyaml==5.3.1\n' > /tmp/dep-audit-nc.txt
+          if python -m pip_audit --progress-spinner=off --timeout=60 --disable-pip --no-deps -r /tmp/dep-audit-nc.txt; then
+            echo "::error::依赖审计门禁失效：对已知含漏洞的 pyyaml==5.3.1 没有报错"
+            exit 1
+          fi
+          echo "negative control OK：pip-audit 对已知有漏洞的输入返回非零"
+
+  gates:
+    name: Gate Negative Controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run gate negative controls
+        # 这一整套都是负控：故意写坏的输入必须被检出。终态要求 GATE-NC: OK 且 fail=0。
+        # 暂不加 --strict（它要求 PENDING=0）；PENDING 清零后改用 --strict，
+        # 届时阶段 5 与发版也必须带 --strict。
+        run: |
+          python scripts/gate_negative_controls.py | tee /tmp/gate-nc.txt
+          grep -q "GATE-NC: OK" /tmp/gate-nc.txt || {
+            echo "::error::负控脚本没有给出 OK 结论（红或脚本本身退化）"; exit 1; }
+          # 防止「脚本退化成什么都不检查」：pass 数不得低于当前基线 11
+          pass_count=$(sed -n 's/.*pass=\([0-9]\+\).*/\1/p' /tmp/gate-nc.txt | tail -1)
+          echo "pass=$pass_count（基线 11）"
+          [ "${pass_count:-0}" -ge 11 ] || {
+            echo "::error::可运行的负控项少于基线 11，检查可能被削弱"; exit 1; }
+          grep -q "fail=0" /tmp/gate-nc.txt || {
+            echo "::error::负控存在失败项"; exit 1; }
+
+      - name: Port unit tests (node)
+        # 前端端口校验单测随面板资产一起进仓；面板尚未合入 main 时如实跳过并打印原因。
+        run: |
+          if [ -f panel/dev/ports_test.mjs ]; then
+            node --version
+            node --test panel/dev/ports_test.mjs
+          else
+            echo "SKIP: panel/dev/ports_test.mjs 不存在（面板资产尚未合入 main），不假装跑过"
+          fi
+
   panel-static:
     name: Panel Static Check
     runs-on: ubuntu-latest
@@ -80,8 +200,6 @@ jobs:
           python-version: "3.12"
 
       - name: Check panel assets
-        # 面板尚未实现时输出 PANEL-ASSETS: 0 并成功退出（诚实的空跑），
-        # 资产落地后自动开始检查「不得写死主机:端口」等规则。
         run: python scripts/check_panel_static.py
 
       - name: Verify panel check can fail (negative control)
@@ -100,7 +218,8 @@ jobs:
 
   summary:
     name: CI Summary
-    needs: [lint, test, panel-static]
+    # ⚠️ 新增 job 必须同时加进 needs 与下面的判定，否则它红了也不会挡住合并。
+    needs: [lint, test, security, gates, panel-static]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -109,9 +228,13 @@ jobs:
         run: |
           echo "Lint:         ${{ needs.lint.result }}"
           echo "Test:         ${{ needs.test.result }}"
+          echo "Security:     ${{ needs.security.result }}"
+          echo "Gates:        ${{ needs.gates.result }}"
           echo "PanelStatic:  ${{ needs.panel-static.result }}"
           if [ "${{ needs.lint.result }}" != "success" ] || \
              [ "${{ needs.test.result }}" != "success" ] || \
+             [ "${{ needs.security.result }}" != "success" ] || \
+             [ "${{ needs.gates.result }}" != "success" ] || \
              [ "${{ needs.panel-static.result }}" != "success" ]; then
             echo "CI FAILED"
             exit 1

@@ -30,6 +30,25 @@ LOG_RETENTION_DAYS = 30
 SCREENSHOT_RETENTION_DAYS = 14
 TOTAL_LIMIT_BYTES = 500 * 1024 * 1024
 
+# 清理时必须跳过的文件：审计日志与状态文件不是「可丢的日志」，删了就无法复核。
+PROTECTED_NAMES: frozenset[str] = frozenset(
+    {
+        "anchor-audit.log",
+        "task_state.json",
+        "schedule_state.json",
+        "completions.json",
+        "install_state.json",
+        "auth.json",
+        "initial_password.txt",
+        "admin_confirm.txt",
+    }
+)
+
+
+def is_protected(path: Path) -> bool:
+    """审计日志、状态文件与 secret 永不参与清理。"""
+    return path.name in PROTECTED_NAMES or path.name.startswith("anchor-audit")
+
 OUTCOME_SKIPPED_BUSY = "busy"
 OUTCOME_IDLE = "idle"
 OUTCOME_NOT_TIME = "not_time"
@@ -147,7 +166,7 @@ def prune_retention(paths: Paths, *, now_ts: float | None = None) -> list[str]:
         if not base.is_dir():
             continue
         for path in base.iterdir():
-            if not path.is_file():
+            if not path.is_file() or is_protected(path):
                 continue
             try:
                 if current - path.stat().st_mtime > days * 86400:
@@ -161,7 +180,7 @@ def prune_retention(paths: Paths, *, now_ts: float | None = None) -> list[str]:
         if not base.is_dir():
             continue
         for path in base.iterdir():
-            if not path.is_file():
+            if not path.is_file() or is_protected(path):
                 continue
             try:
                 stat = path.stat()

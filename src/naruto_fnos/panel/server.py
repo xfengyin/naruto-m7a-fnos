@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config
 from naruto_fnos.panel import admin, auth, guards
+from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE
 from naruto_fnos.panel.qr import (
     STATE_PENDING_SCAN,
     STATE_WAITING_SCAN,
@@ -80,6 +81,11 @@ class PanelContext:
     sessions: auth.SessionStore = field(default_factory=auth.SessionStore)
     qr: QrTracker = field(default_factory=QrTracker)
     limiter: admin.ConfirmLimiter = field(default_factory=admin.ConfirmLimiter)
+    # 由 app.build_app 注入：两层会话、最新帧、驱动状态（可为 None / 空）。
+    session: Any = None
+    frames: Any = None
+    driver_status: str = "not_started"
+    driver_reason: str | None = None
     # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）
     transport_is_unix: bool = False
     web_dir: Path | None = None
@@ -425,7 +431,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._handle_qr_image()
             return
         if path == "/api/live":
-            self._error(409, config.E_NOT_READY, "游戏层未就绪，暂无实时画面")
+            self._handle_live()
             return
         if path == "/api/screenshot":
             self._error(409, config.E_NOT_READY, "暂无画面")
@@ -588,10 +594,40 @@ class PanelHandler(BaseHTTPRequestHandler):
             },
             "fnos_entry": {"reachable": None, "note": "阶段 5 实机验收后回填，null 表示未检测"},
             "sessions": self.ctx.sessions.count(),
+            "driver": {
+                "status": self.ctx.driver_status,
+                "reason": self.ctx.driver_reason,
+                "has_frame": bool(
+                    self.ctx.frames is not None and self.ctx.frames.latest() is not None
+                ),
+            },
             "version": self.ctx.version,
         }
 
     def _session_payload(self) -> dict[str, Any]:
+        manager = self.ctx.session
+        if manager is not None:
+            task_state = read_json_file(self.ctx.paths()["task_state"], {})
+            run: dict[str, Any] = {}
+            if isinstance(task_state, dict):
+                run = {
+                    "id": task_state.get("date"),
+                    "state": str(task_state.get("state", "idle")),
+                    "current_task": _current_task(task_state),
+                    "started_at": task_state.get("started_at"),
+                    "finished_at": task_state.get("finished_at"),
+                }
+            schedule = read_json_file(self.ctx.paths()["schedule"], {})
+            next_run_at = schedule.get("daily_at") if isinstance(schedule, dict) else None
+            payload = manager.as_dict(server_time=now_iso(), next_run_at=next_run_at)
+            payload["run"] = {
+                "id": run.get("id"),
+                "state": run.get("state") if run.get("state") in RUN_STATES else "idle",
+                "current_task": run.get("current_task"),
+                "started_at": run.get("started_at"),
+                "finished_at": run.get("finished_at"),
+            }
+            return payload
         state = read_json_file(self.ctx.paths()["session_state"], {})
         if not isinstance(state, dict):
             state = {}
@@ -765,6 +801,25 @@ class PanelHandler(BaseHTTPRequestHandler):
         )
         self._send(200, current)
 
+    def _handle_live(self) -> None:
+        """整帧 PNG + 帧头；无帧时按真实原因返回 not_ready / capture_unusable。"""
+        frames = self.ctx.frames
+        if frames is None:
+            self._error(409, config.E_NOT_READY, f"驱动未启动（{self.ctx.driver_status}）")
+            return
+        frame = frames.latest()
+        if frame is None:
+            status, reason = frames.status()
+            code = (
+                STATUS_CAPTURE_UNUSABLE
+                if status == STATUS_CAPTURE_UNUSABLE
+                else config.E_NOT_READY
+            )
+            detail = reason or self.ctx.driver_reason or "尚无可用帧"
+            self._error(409, code, f"暂无实时画面：{detail}")
+            return
+        self._send(200, frame.png, "image/png", extra=list(frame.headers().items()))
+
     def _handle_qr_image(self) -> None:
         """返回会话层注入的真实二维码 PNG（只在内存，不落盘）。"""
         snapshot = self.ctx.qr.snapshot()
@@ -810,6 +865,18 @@ class PanelHandler(BaseHTTPRequestHandler):
         payload = snapshot.as_dict()
         payload["expires_at"] = self._now_plus(snapshot.remaining_seconds)
         self._send(200, payload)
+
+
+def _current_task(task_state: dict[str, Any]) -> str | None:
+    """从状态文件里找当前进行中的任务 id。"""
+    tasks = task_state.get("tasks")
+    if not isinstance(tasks, dict):
+        return None
+    for task_id in TASK_ORDER:
+        record = tasks.get(task_id)
+        if isinstance(record, dict) and record.get("status") == "running":
+            return task_id
+    return None
 
 
 def _is_hhmm(value: str) -> bool:

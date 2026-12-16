@@ -38,6 +38,7 @@ from naruto_fnos.panel.qr import (
 from naruto_fnos.session.layers import SessionManager
 
 APPNAME = "com.naruto.fnos"
+E_EXECUTOR_UNAVAILABLE = "executor_unavailable"
 MAX_BODY_BYTES = 64 * 1024
 LOG_TAIL_DEFAULT = 100
 LOG_TAIL_MAX = 300
@@ -350,17 +351,21 @@ class PanelHandler(BaseHTTPRequestHandler):
                 f"连续输错确认码，已锁定 {retry} 秒",
             )
             return False
-        code = self.headers.get(guards.CONFIRM_HEADER)
+        code = (self.headers.get(guards.CONFIRM_HEADER) or "").strip()
+        if not code:
+            # 没带码 → 前端据此弹确认框
+            self._error(
+                403,
+                admin.E_CONFIRM_REQUIRED,
+                "该操作需要管理确认码（见数据目录 admin_confirm.txt）",
+            )
+            return False
         if admin.verify_confirm_code(self.ctx.data_dir, code):
             self.ctx.limiter.record_success()
             return True
         self.ctx.limiter.record_failure()
         append_event(self.ctx, f"admin_confirm_rejected ip={self._client_ip()}")
-        self._error(
-            403,
-            admin.E_CONFIRM_REQUIRED,
-            "该操作需要管理确认码（见数据目录 admin_confirm.txt）",
-        )
+        self._error(403, admin.E_CONFIRM_INVALID, "管理确认码不正确")
         return False
 
     def _read_json(self) -> tuple[dict[str, Any] | None, int]:
@@ -881,8 +886,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         ctx = self.ctx
         executor = ctx.round_executor
         if executor is None:
-            self._append_run_audit("rejected", reason="executor_not_configured", clicks=0)
-            self._error(409, config.E_NOT_READY, "任务执行器未装配（驱动未就绪）")
+            # 未装配 ≠ 并发占用：503 明确表达「现在跑不了」，busy 只表示真并发。
+            self._append_run_audit("rejected", reason="executor_unavailable", clicks=0)
+            self._error(503, E_EXECUTOR_UNAVAILABLE, "任务执行器未就绪，本轮未执行")
             return
         if not ctx.run_lock.acquire(blocking=False):
             self._append_run_audit("busy", reason="already_running", clicks=0)
@@ -1219,9 +1225,20 @@ def serve_unix_in_thread(
     return server, thread
 
 
+def build_runtime() -> Any:
+    """生产入口装配：面板 + 会话 + 执行器（驱动留阶段 5）。
+
+    `python -m naruto_fnos.panel` 与 `cmd/main` 都走这里，避免「面板起来了但
+    /api/run 没有执行器」这类接线断裂。
+    """
+    from naruto_fnos import app as app_module
+
+    return app_module.build_app(resolve_data_dir(), resolve_app_dest())
+
+
 def main() -> int:
     """面板进程入口：日志必打实际绑定地址、端口来源与配置路径。"""
-    ctx = build_context()
+    ctx = build_runtime().panel
     panel = ctx.panel()
     warning = auth_warning(panel.auth_mode)
     if warning:

@@ -97,3 +97,12 @@ FPK 打包用 `fnpack`，需要在 fnOS 环境执行，不在 CI 里做；详见
 整个衍生作品须改为 AGPL-3.0 分发。
 
 详见 [NOTICE](NOTICE)。
+
+## 网关入口（unix socket）
+
+面板在 `$APPDEST/panel.sock` 上额外监听 unix socket，供 FNOS 应用中心入口（`/app/com.naruto.fnos`）转发；
+TCP `127.0.0.1:<端口>` 与 socket 同时服务同一批接口。**经网关进来的请求一律视为非本机直连**
+（不享受免密、不享受免确认码），心跳接口只对本机直连开放。
+
+socket 模式默认 `0660`（依本机已装应用多数派）。若真机从应用入口打开返回 502，先把
+`src/naruto_fnos/gateway.py` 的 `SOCKET_MODE` 改成 `0o666` 再打包重试，不要改监听逻辑。

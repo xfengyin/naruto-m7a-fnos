@@ -124,6 +124,26 @@ def check(
         if (manifest.get("checkport") or "").lower() != "false":
             problems.append(f"manifest checkport 应为 false，实际 {manifest.get('checkport')!r}")
 
+        # 生命周期脚本的模块根必须与载荷布局一致。
+        # 实战事故（2026-12-16）：载荷解到 $APPDEST 根，而 cmd/* 把 PYTHONPATH 写成
+        # $APPDEST/app → python -m naruto_fnos... 直接 ModuleNotFoundError →
+        # install_callback 非零退出 → 应用中心报
+        # APP_UPDATE_FAILED_INSTALL_CALLBACK_SCRIPT_EXCEPTION（用户看到的就是"安装失败"）。
+        # 这条检查就是为了让这种"装得上但装不上"的包在 CI 就被拦下。
+        cmd_names = [name for name in top if name.startswith("cmd/") and not name.endswith("/")]
+        for name in cmd_names:
+            member = outer.extractfile(name)
+            if member is None:
+                continue
+            script = member.read().decode("utf-8", "replace")
+            hardcoded = 'PYTHONPATH="$APPDEST/app"' in script or 'APP="$APPDEST/app"' in script
+            has_guard = '-d "$APPDEST/app/naruto_fnos"' in script
+            if hardcoded and not has_guard:
+                problems.append(
+                    f"{name}: 模块根写死 $APPDEST/app；载荷解在 $APPDEST 根，"
+                    f'应改为按 -d "$APPDEST/app/naruto_fnos" 兼容推导'
+                )
+
         app_raw = outer.extractfile("app.tgz").read()
         report["app_tgz"] = {"size_bytes": len(app_raw), "sha256": _sha256(app_raw)}
 
@@ -142,6 +162,11 @@ def check(
             if missing_panel:
                 problems.append(f"面板缺资产：{missing_panel}")
             report["panel_assets"] = len([n for n in app_names if n.startswith("panel/web/")])
+
+            if "naruto_fnos/__init__.py" not in app_set:
+                problems.append(
+                    "app.tgz 根部缺少 naruto_fnos/ —— 生命周期脚本的 PYTHONPATH 会指不到模块"
+                )
 
             version_file = "VERSION"
             if version_file in app_set:

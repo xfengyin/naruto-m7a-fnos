@@ -3,9 +3,17 @@
 set -u
 DATA="${TRIM_PKGVAR:-/vol1/@appdata/com.naruto.fnos}"
 APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/com.naruto.fnos}"
+
+# 模块根：fnpack 把 app.tgz 的内容解到 $APPDEST 根，所以 naruto_fnos 在 $APPDEST/naruto_fnos。
+# 旧 spike 包曾把载荷放在 $APPDEST/app/ 下，这里两种都兼容，避免写死一个布局。
+if [ -d "$APPDEST/app/naruto_fnos" ]; then
+    APP="$APPDEST/app"
+else
+    APP="$APPDEST"
+fi
 PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
 CRON_MARK="naruto-scheduler"
-export PYTHONPATH="$APPDEST/app"
+export PYTHONPATH="$APP"
 export NARUTO_DATA_DIR="$DATA"
 export NARUTO_APP_DEST="$APPDEST"
 

@@ -20,6 +20,11 @@ APPNAME = "com.naruto.fnos"
 GATEWAY_SOCKET_NAME = "panel.sock"
 GATEWAY_PREFIX = f"/app/{APPNAME}"
 SOCKET_MODE = 0o660
+# nginx worker 是 `user www-data;`，`/app/` 经 trim_http_cgi 转发；已装 `cn.scnet.client/app.sock`
+# 就是 `660 root:www-data` —— 反代侧真实连接身份是 www-data，所以组必须给 www-data。
+# 若平台不允许改组（或该组不存在），退回 0666 并在日志里说明（fnmedia-ext 就是 0666）。
+SOCKET_GROUP = "www-data"
+FALLBACK_SOCKET_MODE = 0o666
 
 
 def socket_path(app_dest: Path) -> Path:
@@ -42,3 +47,29 @@ def prepare_socket_path(app_dest: Path) -> Path:
 
 class GatewayPathError(RuntimeError):
     """socket 路径被非 socket 文件占用。"""
+
+
+def apply_socket_permissions(path: Path) -> str:
+    """把 socket 设为 `0660 <运行用户>:www-data`；改组失败则退回 0666。
+
+    返回实际生效的形态字符串（写日志用，不含任何密钥）。
+    """
+    import grp
+    import os
+
+    try:
+        gid = grp.getgrnam(SOCKET_GROUP).gr_gid
+    except KeyError:
+        gid = None
+    if gid is not None:
+        try:
+            os.chown(path, -1, gid)
+            os.chmod(path, SOCKET_MODE)
+            return f"mode={oct(SOCKET_MODE)} group={SOCKET_GROUP}"
+        except OSError:
+            pass
+    try:
+        os.chmod(path, FALLBACK_SOCKET_MODE)
+    except OSError:
+        pass
+    return f"mode={oct(FALLBACK_SOCKET_MODE)} (group {SOCKET_GROUP} unavailable)"

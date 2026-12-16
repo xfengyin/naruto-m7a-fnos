@@ -33,3 +33,48 @@
 3. `/api/session.run.state` 可能在一次轮询里从 `running` 直接变 `blocked`（锚点未验证时），`current_task` 会短暂出现再清空，属正常。
 4. `/api/live` 的 409 现在有两种码（`not_ready` / `capture_unusable`），请分开提示；`no_frame` 在 `/api/run` 里出现。
 5. 「立即执行」按钮建议在 `run.state == "running"` 时禁用（后端仍会在并发时返回 409 `busy`，前端提示即可）。
+
+## 4. 错误码语义（联调后定稿）
+
+| 场景 | HTTP | code | 前端应做什么 |
+| --- | --- | --- | --- |
+| 加严类动作未带确认码 | 403 | `admin_confirm_required` | 弹确认码输入框 |
+| 确认码填错 | 403 | `confirm_code_invalid` | 保留输入框、提示「码不对」，可重试 |
+| 连续错 5 次被锁 | 429 | `admin_confirm_locked` | 停止重试，显示剩余锁定秒数 |
+| `/api/run` 已有一轮在跑 | 409 | `busy` | 提示「本轮已在执行」，**只用于真并发** |
+| `/api/run` 执行器未装配 | 503 | `executor_unavailable` | 提示「执行器未就绪」，不是并发 |
+| 任务因锚点未验证停下 | 200 | —（`state=blocked`） | 显示 `reason=anchor_unverified`，不给继续/跳过 |
+
+## 5. 二维码三态（`/api/qr/image`）
+
+| 状态 | `state` | `/api/qr/image` | 含义 |
+| --- | --- | --- | --- |
+| 会话层还没产出码 | `pending_scan` | **409 `not_ready`** | 「码还没生成」，不是「等换码」；真图要接 START 会话（真机阶段） |
+| 有图可用 | `pending_scan` / `waiting_scan` | **200 `image/png`** | 只在内存，`Cache-Control: no-store` |
+| 码已失效/已作废 | `invalidated` / `expired` / `consumed` | **409 `qr_consumed`** | 提示「码已失效，重新获取」 |
+
+- `waiting_scan` 期间 `POST /api/qr/refresh` 必须 **409 `scan_pending`**（服务端判，前端只展示）。
+- 当前阶段未接真实登录流，`/api/qr/image` 在 `pending_scan` 下稳定返回 `not_ready`；
+  前端应显示占位而不是错误弹窗。
+
+## 6. 网关 socket 的兜底（真机 502 时）
+
+面板在 `$APPDEST/panel.sock` 监听，模式 `0660`（按本机已装应用多数派：ClaudeCode/dianciniu/scnet 都是 0660）。
+若真机从应用入口打开仍是 502，**先只改一个常量**：`src/naruto_fnos/gateway.py` 的 `SOCKET_MODE` 改 `0o666`
+（`fnmedia-ext` 装了且可用，就是 0666），**不要改监听逻辑、不要改 `ui/config`**。改完递增版本重打包。
+
+## 7. 网关前缀（`/app/com.naruto.fnos`）
+
+平台网关**不剥前缀**（实测：`ClaudeCode`、`meowtv` 的 socket 只认 `/app/<name>/`，根路径返回 404）。
+因此面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥掉 `gateway.GATEWAY_PREFIX`，
+带前缀与不带前缀两种路径都服务静态资源与全部 `/api/*`；`GET /api/config` 的 `base_path`
+回填为 `/app/com.naruto.fnos`，前端按它拼接口即可。
+
+红线：剥前缀**不放宽**认证与 CSRF —— 经网关（unix 传输）仍判非本机直连，写请求仍必须带
+`X-Naruto-Request: 1`。
+
+## 8. socket 属组
+
+socket 用 `0660 <运行用户>:www-data`（nginx worker 是 `www-data`；已装 `cn.scnet.client/app.sock`
+就是 `660 root:www-data`）。若平台不允许改组或组不存在，自动退回 `0666` 并在
+`panel-events.log` 记一行 `gateway socket permissions mode=0o666 (group www-data unavailable)`。

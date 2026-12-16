@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>火影日常小助手</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo" aria-hidden="true"></div>
+    <div class="brand">火影日常小助手<small>FNOS 版 · 只做日常领取</small></div>
+    <div class="spacer"></div>
+    <span class="ver mono" id="top-version">—</span>
+    <button class="btn" type="button" id="btn-account">账户</button>
+  </header>
+
+  <div class="shell">
+    <nav class="nav" aria-label="主导航">
+      <button type="button" data-view="overview" aria-current="page">概览</button>
+      <button type="button" data-view="tasks">任务</button>
+      <button type="button" data-view="live">画面 / 扫码<span class="dot" id="nav-dot-qr" hidden></span></button>
+      <button type="button" data-view="logs">日志</button>
+      <button type="button" data-view="settings">设置</button>
+      <button type="button" data-view="selfcheck">自检</button>
+    </nav>
+
+    <main>
+      <!-- 全局横幅：只放"必须用户处理"的事，例如还没改初始密码 -->
+      <div id="banner" class="note tone-warn" hidden></div>
+
+      <!-- ============ 概览 ============ -->
+      <section class="view" id="view-overview">
+        <div class="card">
+          <h2>两层会话 <span class="hint">哪一层过期，就重扫哪一层</span></h2>
+          <div class="layers">
+            <div class="layer" id="layer-start">
+              <h3>START 登录层 <span class="badge idle" id="start-badge">未知</span></h3>
+              <dl class="kv">
+                <dt>状态</dt><dd id="start-state">—</dd>
+                <dt>登录态</dt><dd id="start-expire">—</dd>
+              </dl>
+              <div class="row"><button class="btn" type="button" id="btn-start-login">去扫码登录</button></div>
+            </div>
+            <div class="layer" id="layer-game">
+              <h3>火影游戏层 <span class="badge idle" id="game-badge">未知</span></h3>
+              <dl class="kv">
+                <dt>状态</dt><dd id="game-state">—</dd>
+                <dt>进入时间</dt><dd id="game-expire">—</dd>
+              </dl>
+              <div class="row"><button class="btn" type="button" id="btn-game-live">看实时画面</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <h2>当前一轮</h2>
+            <dl class="kv">
+              <dt>状态</dt><dd id="run-state">—</dd>
+              <dt>开始时间</dt><dd id="run-started">—</dd>
+              <dt>下一计划</dt><dd id="run-next">—</dd>
+            </dl>
+            <p class="sub" style="margin:10px 0 0">单任务限时 10 分钟，整轮 30 分钟；错过计划不补跑。</p>
+            <div class="row" style="margin-top:10px">
+              <button class="btn primary" type="button" id="btn-run-now">立即执行一轮</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>最近一次结果</h2>
+            <ol class="tasks" id="overview-tasks"></ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 任务 ============ -->
+      <section class="view" id="view-tasks" hidden>
+        <div class="card">
+          <h2>三个日常（固定顺序） <span class="hint">邮箱 → 活跃宝箱 → 月签到 / 一乐拉面</span></h2>
+          <p class="sub">只做纯领取；遇到公告、验证、未知界面一律停止，不点击、不重试。</p>
+          <ol class="tasks" id="task-list"></ol>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" type="button" id="btn-run-now-2">立即执行一轮</button>
+            <span class="hint" id="run-hint"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 画面 / 扫码 ============ -->
+      <section class="view" id="view-live" hidden>
+        <div class="card">
+          <h2>实时画面 <span class="hint" id="live-meta">—</span></h2>
+          <p class="sub">画面来自游戏窗口截图；账号信息区域已脱敏，截图不写入浏览器存储。</p>
+          <div class="stage" id="live-stage">
+            <div class="placeholder" id="live-placeholder">尚未进入游戏，暂无画面。</div>
+            <img id="live-img" alt="实时画面" hidden>
+            <span class="corner" id="live-corner" hidden></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>START 扫码登录</h2>
+          <p class="sub">二维码只在内存里流转，不落盘、不写日志；码约 2 分钟失效，过期自动换码。</p>
+          <div class="qrwrap">
+            <div class="qrbox">
+              <img id="qr-img" alt="登录二维码" hidden>
+              <div class="veil" id="qr-veil">点「获取二维码」开始</div>
+            </div>
+            <div class="qrside">
+              <div class="countdown" id="qr-countdown">—</div>
+              <div class="badge idle" id="qr-badge">未获取</div>
+              <div class="note" id="qr-note">扫码后在手机上确认登录；已扫描待确认时不会自动换码。</div>
+              <div class="row">
+                <button class="btn primary" type="button" id="btn-qr-get">获取二维码</button>
+                <button class="btn" type="button" id="btn-qr-refresh">换一张</button>
+              </div>
+              <div class="row">
+                <button class="btn" type="button" id="btn-qr-release">立即失效</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 日志 ============ -->
+      <section class="view" id="view-logs" hidden>
+        <div class="card">
+          <h2>日志 <span class="hint">保留 30 天，敏感值不落盘</span></h2>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn" type="button" id="btn-log-reload">刷新</button>
+            <span class="hint" id="log-meta">—</span>
+          </div>
+          <pre class="logs" id="log-body">—</pre>
+        </div>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section class="view" id="view-settings" hidden>
+        <div class="card">
+          <h2>面板端口</h2>
+          <p class="sub">
+            端口由你决定，没有写死；推荐值已避开常见软件端口。
+            <strong>修改后需要重启服务才生效</strong>（FNOS 应用中心 → 停止 → 启动）。
+            端口被占用时会明确报错，<strong>不会静默换端口</strong>。
+          </p>
+          <label class="field">
+            <span class="lb">监听端口</span>
+            <input type="number" id="port-input" inputmode="numeric" min="1024" max="65535" step="1" autocomplete="off">
+            <span class="desc" id="port-desc">推荐 <span class="mono" id="port-recommended">—</span></span>
+          </label>
+          <div class="note" id="port-status" hidden></div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" type="button" id="btn-port-save">保存端口</button>
+            <button class="btn" type="button" id="btn-port-reset">填回推荐值</button>
+            <span class="hint" id="port-current">—</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>访问方式</h2>
+          <dl class="kv">
+            <dt>监听地址</dt><dd class="mono" id="bind-addr">—</dd>
+            <dt>FNOS 入口</dt><dd id="fnos-entry">—</dd>
+          </dl>
+          <p class="sub" style="margin:8px 0 0">
+            面板默认只绑本机 127.0.0.1，远程经 FNOS 应用中心入口（含 FN Connect）反代访问；
+            不建议直接开放到局域网。
+          </p>
+          <label class="field" style="margin-top:12px">
+            <span class="lb">允许局域网直接访问</span>
+            <div class="row">
+              <input type="checkbox" id="lan-toggle" style="width:auto">
+              <span class="hint">开启需当前密码 + 风险确认；默认关闭。</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>面板密码</h2>
+          <p class="sub">强制初始密码；改密后所有已登录会话立即失效，需要重新登录。</p>
+          <form id="pw-form" autocomplete="on">
+          <!-- 隐藏的用户名字段：让浏览器密码管理器与可访问性检查正常工作 -->
+          <input type="text" name="username" autocomplete="username" value="naruto-panel" hidden>
+          <label class="field"><span class="lb">当前密码</span>
+            <input type="password" id="pw-old" autocomplete="current-password"></label>
+          <label class="field"><span class="lb">新密码</span>
+            <input type="password" id="pw-new" autocomplete="new-password">
+            <span class="desc">至少 12 位，建议字母 + 数字 + 符号混用。</span></label>
+          <label class="field"><span class="lb">再输一次</span>
+            <input type="password" id="pw-new2" autocomplete="new-password"></label>
+          <div class="note" id="pw-status" hidden></div>
+          <div class="row"><button class="btn primary" type="button" id="btn-pw-save">修改密码</button></div>
+          </form>
+        </div>
+      </section>
+
+      <!-- ============ 自检 ============ -->
+      <section class="view" id="view-selfcheck" hidden>
+        <div class="card">
+          <h2>自检 <span class="hint">只显示检查结果，不显示任何密码内容</span></h2>
+          <p class="sub">真机安装后可以先看这一页：权限、密码、监听、入口四项都正常再开始用。</p>
+          <table class="checks">
+            <thead><tr><th>检查项</th><th>结果</th><th>说明</th></tr></thead>
+            <tbody id="selfcheck-rows"><tr><td colspan="3">加载中…</td></tr></tbody>
+          </table>
+          <div class="row" style="margin-top:12px">
+            <button class="btn" type="button" id="btn-check-reload">重新检查</button>
+            <span class="hint" id="selfcheck-meta">—</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="assets/app.js"></script>
+</body>
+</html>

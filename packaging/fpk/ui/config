@@ -4,13 +4,13 @@
             "title": "火影日常小助手",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
-            "protocol": "http",
-            "url": "/app/com.naruto.fnos",
+            "protocol": "",
             "gatewayPrefix": "/app/com.naruto.fnos",
             "gatewaySocket": "panel.sock",
+            "url": "/app/com.naruto.fnos",
             "allUsers": false,
             "control": {
-                "accessPerm": true
+                "accessPerm": "readonly"
             }
         }
     }

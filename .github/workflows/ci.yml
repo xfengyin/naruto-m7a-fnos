@@ -39,10 +39,10 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Format check
-        run: ruff format --check --diff src tests scripts
+        run: ruff format --check --diff src tests scripts packaging
 
       - name: Lint
-        run: ruff check src tests scripts
+        run: ruff check src tests scripts packaging
 
       - name: Type check
         run: mypy
@@ -198,6 +198,83 @@ jobs:
             echo "SKIP: panel/dev/ports_test.mjs 不存在（面板资产尚未合入 main），不假装跑过"
           fi
 
+  fpk-build:
+    name: Build FPK
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install fnpack (official CDN, runner only)
+        # 工具装在 runner 上，不碰 FNOS 宿主；版本钉死以便复现构建。
+        run: |
+          set -euo pipefail
+          VERSION=1.3.4
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://static2.fnnas.com/fnpack/fnpack-${VERSION}-linux-amd64" \
+            -o /usr/local/bin/fnpack
+          chmod +x /usr/local/bin/fnpack
+          fnpack --help >/dev/null
+          echo "fnpack 已就绪（$VERSION）"
+
+      - name: Generate placeholder icons
+        # 图标目前是占位图（非设计稿）；设计稿到位后直接覆盖同名文件即可。
+        run: python packaging/make_icons.py
+
+      - name: Build FPK
+        run: |
+          set -euo pipefail
+          VERSION=$(python - <<'PYVER'
+          import re, pathlib
+          text = pathlib.Path("src/naruto_fnos/__init__.py").read_text(encoding="utf-8")
+          print(re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.M).group(1))
+          PYVER
+          )
+          echo "PACKAGE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          bash packaging/build-fpk.sh "$VERSION" dist
+
+      - name: Verify FPK contents
+        # 自检：必需成员、禁止项（__pycache__/profile/cookie/initial_password 等）、
+        # 面板 7 个发布资产、manifest 定稿口径（无 service_port、checkport=false）、
+        # socket 网关入口、accessPerm 为字符串、app/VERSION 与包版本一致。
+        run: |
+          python packaging/verify-fpk.py --self-test
+          python packaging/verify-fpk.py "dist/com.naruto.fnos_${PACKAGE_VERSION}.fpk" \
+            --expect-version "$PACKAGE_VERSION"
+
+      - name: Record package summary
+        run: |
+          set -euo pipefail
+          FPK="dist/com.naruto.fnos_${PACKAGE_VERSION}.fpk"
+          {
+            echo "## FPK build summary"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 文件 | $(basename "$FPK") |"
+            echo "| 大小 | $(stat -c%s "$FPK") bytes |"
+            echo "| sha256 | $(sha256sum "$FPK" | cut -d' ' -f1) |"
+            echo "| app/VERSION | ${PACKAGE_VERSION} |"
+            echo "| 打包工具 | fnpack 1.3.4（官方 CDN，runner 上安装） |"
+          } | tee package-summary.md
+          python packaging/verify-fpk.py "$FPK" --expect-version "$PACKAGE_VERSION" \
+            > package-verify.json || true
+          cat package-summary.md
+
+      - name: Upload FPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: com.naruto.fnos-${{ env.PACKAGE_VERSION }}
+          path: |
+            dist/*.fpk
+            package-summary.md
+            package-verify.json
+          retention-days: 30
+
   panel-static:
     name: Panel Static Check
     runs-on: ubuntu-latest
@@ -229,7 +306,7 @@ jobs:
   summary:
     name: CI Summary
     # ⚠️ 新增 job 必须同时加进 needs 与下面的判定，否则它红了也不会挡住合并。
-    needs: [lint, test, security, gates, panel-static]
+    needs: [lint, test, security, gates, panel-static, fpk-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -241,11 +318,13 @@ jobs:
           echo "Security:     ${{ needs.security.result }}"
           echo "Gates:        ${{ needs.gates.result }}"
           echo "PanelStatic:  ${{ needs.panel-static.result }}"
+          echo "FPKBuild:     ${{ needs.fpk-build.result }}"
           if [ "${{ needs.lint.result }}" != "success" ] || \
              [ "${{ needs.test.result }}" != "success" ] || \
              [ "${{ needs.security.result }}" != "success" ] || \
              [ "${{ needs.gates.result }}" != "success" ] || \
-             [ "${{ needs.panel-static.result }}" != "success" ]; then
+             [ "${{ needs.panel-static.result }}" != "success" ] || \
+             [ "${{ needs.fpk-build.result }}" != "success" ]; then
             echo "CI FAILED"
             exit 1
           fi

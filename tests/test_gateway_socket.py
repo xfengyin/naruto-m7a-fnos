@@ -69,12 +69,12 @@ def request_over_unix(
             break
         data += chunk
     conn.close()
-    head, _, body = data.partition(b"\r\n\r\n")
+    head, _, raw_body = data.partition(b"\r\n\r\n")
     status = int(head.split()[1])
     try:
-        return status, json.loads(body) if body else {}
+        return status, json.loads(raw_body) if raw_body else {}
     except ValueError:
-        return status, body
+        return status, raw_body
 
 
 def request_over_tcp(port: int, method: str, target: str) -> tuple[int, Any]:

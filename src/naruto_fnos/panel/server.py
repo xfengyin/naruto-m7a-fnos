@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config, gateway
@@ -236,7 +236,9 @@ class UnixPanelServer(PanelServer):
 
     def __init__(self, path: str, ctx: PanelContext) -> None:
         self.ctx = ctx
-        ThreadingHTTPServer.__init__(self, path, PanelHandler)
+        # unix 地址在运行时就是 str；类型标注按 TCP 的 tuple 写，这里显式 cast。
+        address = cast(Any, path)
+        ThreadingHTTPServer.__init__(self, address, PanelHandler)
 
     def server_bind(self) -> None:
         """unix 地址是 str，不能走 HTTPServer 的 host/port 解包。"""
@@ -1261,10 +1263,10 @@ def main() -> int:
         if unix_server is not None:
             unix_server.server_close()
             try:
-                stat_result = unix_path.lstat()
+                file_mode = unix_path.lstat().st_mode
             except OSError:
-                stat_result = None
-            if stat_result is not None and stat.S_ISSOCK(stat_result.st_mode):
+                file_mode = 0
+            if stat.S_ISSOCK(file_mode):
                 try:
                     unix_path.unlink()
                 except OSError:

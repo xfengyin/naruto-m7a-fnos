@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from pathlib import Path
-
 import http.client
 import json
+from datetime import datetime
+from pathlib import Path
 
 from naruto_fnos import app as app_module
 from naruto_fnos.driver.chromium import ChromiumDriver

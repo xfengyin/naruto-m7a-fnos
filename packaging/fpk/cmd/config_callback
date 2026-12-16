@@ -1,4 +1,14 @@
 #!/bin/bash
-# 配置变更回调（占位）：用户在应用设置页修改环境变量后由平台调用。
-# 面板端口属于应用内配置（数据目录 settings.json），不通过本回调传递。
+# 配置回调：记录事件 + 把应用中心配置的端口同步进 settings.json。
+set -u
+DATA="${TRIM_PKGVAR:-/vol1/@appdata/com.naruto.fnos}"
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/com.naruto.fnos}"
+PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
+export PYTHONPATH="$APPDEST/app"
+export NARUTO_DATA_DIR="$DATA"
+export NARUTO_APP_DEST="$APPDEST"
+umask 077
+mkdir -p "$DATA/logs" 2>/dev/null || true
+"$PYTHON" -m naruto_fnos.shell.lifecycle config
+"$PYTHON" -m naruto_fnos.shell.port_sync >> "$DATA/logs/port-sync.log" 2>&1 || true
 exit 0

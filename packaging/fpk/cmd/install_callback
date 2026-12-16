@@ -1,9 +1,18 @@
 #!/bin/bash
-# 安装回调（占位）。
-#
-# 实现要求（见 packaging/README.md「生命周期注意事项」）：
-#   1) 若 install_state.json 已有旧记录，先把 {version, installed_at} 快照到 previous_install，
-#      再写新 version/installed_at，并清 uninstalled_at；
-#   2) 将 initial_password.txt / auth.json 权限收紧为 0600；
-#   3) 不依赖回调顺序与平台环境变量，重复执行幂等。
-exit 0
+# 安装回调：状态机 + secret 0600 收紧（逻辑在 Python 模块里，CI 有单测）。
+set -u
+DATA="${TRIM_PKGVAR:-/vol1/@appdata/com.naruto.fnos}"
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/com.naruto.fnos}"
+PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
+export PYTHONPATH="$APPDEST/app"
+export NARUTO_DATA_DIR="$DATA"
+export NARUTO_APP_DEST="$APPDEST"
+umask 077
+"$PYTHON" -m naruto_fnos.shell.lifecycle install
+status=$?
+# 应用中心配置里的端口（wizard/config 的 port）同步进 settings.json。
+"$PYTHON" -m naruto_fnos.shell.port_sync >> "$DATA/logs/port-sync.log" 2>&1 || true
+if [ "$(id -u)" = "0" ] && id naruto >/dev/null 2>&1; then
+    chown -R naruto:naruto "$DATA" 2>/dev/null || true
+fi
+exit $status

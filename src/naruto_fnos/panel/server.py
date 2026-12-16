@@ -1,0 +1,835 @@
+"""面板 HTTP 服务（从 spike 的 panel.py 迁移，按 `docs/api-contract.md` 对齐）。
+
+安全姿势：
+
+- 默认只绑 `127.0.0.1`，不提供改绑 0.0.0.0 的入口；
+- 除登录外所有 `/api/*` 未认证一律 401（错误信封 `{"error":{"code","message"}}`）；
+- cookie 名 `naruto_session`，HttpOnly + SameSite=Lax，值只存内存；
+- 初始密码只在首启页面展示一次，落盘 0600；已存在的 secret 启动时收紧 0600；
+- 端口冲突明确报 `port_in_use` 并退出，**不静默换端口**；
+- 请求行不进日志（可能带 cookie），日志只写事件与来源 IP。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+
+from naruto_fnos import config
+from naruto_fnos.panel import auth
+from naruto_fnos.panel.qr import (
+    STATE_PENDING_SCAN,
+    STATE_WAITING_SCAN,
+    QrTracker,
+    RateLimited,
+    ScanPending,
+)
+
+APPNAME = "com.naruto.fnos"
+MAX_BODY_BYTES = 64 * 1024
+LOG_TAIL_DEFAULT = 100
+LOG_TAIL_MAX = 300
+
+TASK_ORDER = ("mail", "chest", "sign")
+TASK_TITLES = {"mail": "邮箱", "chest": "活跃宝箱", "sign": "月签到/一乐拉面"}
+TASK_STATES = ("pending", "running", "done", "already_done", "failed", "blocked")
+LAYER_STATES = ("ready", "expired", "signed_out", "unknown", "blocked")
+RUN_STATES = ("idle", "running", "succeeded", "failed", "blocked")
+
+
+def now_iso() -> str:
+    """带时区的秒级 ISO 时间。"""
+    from datetime import datetime
+
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def resolve_data_dir() -> Path:
+    """数据目录：优先环境变量，便于测试与 FPK 注入。"""
+    return Path(
+        os.environ.get("NARUTO_DATA_DIR") or os.environ.get("TRIM_PKGVAR") or f"/vol1/@appdata/{APPNAME}"
+    )
+
+
+def resolve_app_dest() -> Path:
+    """应用安装目录（含 VERSION 与 panel/web 静态资源）。"""
+    return Path(
+        os.environ.get("NARUTO_APP_DEST") or os.environ.get("TRIM_APPDEST") or f"/vol1/@appcenter/{APPNAME}"
+    )
+
+
+@dataclass
+class PanelContext:
+    """处理请求所需的全部状态；测试可直接构造。"""
+
+    data_dir: Path
+    app_dest: Path
+    version: str = "0.0.0"
+    running_port: int | None = None
+    sessions: auth.SessionStore = field(default_factory=auth.SessionStore)
+    qr: QrTracker = field(default_factory=QrTracker)
+    web_dir: Path | None = None
+
+    def panel(self) -> config.PanelConfig:
+        """当前端口配置（每次请求重新解析，config 回调后无需重启即可显示）。"""
+        return config.load_panel_config(self.data_dir, self.running_port)
+
+    def paths(self) -> dict[str, Path]:
+        """常用文件路径。"""
+        return {
+            "network": self.data_dir / "network.json",
+            "schedule": self.data_dir / "schedule.json",
+            "session_state": self.data_dir / "session_state.json",
+            "task_state": self.data_dir / "task_state.json",
+            "logs": self.data_dir / "logs",
+            "run": self.data_dir / "run",
+        }
+
+
+def ensure_dirs(ctx: PanelContext) -> None:
+    """建运行目录并收紧 0700。"""
+    for name in ("logs", "run", "backups", "screenshots"):
+        path = ctx.data_dir / name
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+    try:
+        os.chmod(ctx.data_dir, 0o700)
+    except OSError:
+        pass
+
+
+def append_event(ctx: PanelContext, message: str) -> None:
+    """写运维事件日志（绝不传密钥）。"""
+    path = ctx.data_dir / "logs" / "panel-events.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(f"{now_iso()} {message}\n")
+    except OSError:
+        pass
+
+
+def read_json_file(path: Path, default: Any) -> Any:
+    """读 JSON；缺失或坏掉返回默认值。"""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def parse_cookies(header: str) -> dict[str, str]:
+    """解析 Cookie 头。"""
+    cookies: dict[str, str] = {}
+    for part in header.split(";"):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            cookies[key.strip()] = value.strip()
+    return cookies
+
+
+def secret_modes(data_dir: Path) -> list[dict[str, Any]]:
+    """自检用：secret 文件权限（不读内容）。"""
+    result: list[dict[str, Any]] = []
+    for name in (auth.INITIAL_PW_FILENAME, auth.AUTH_FILENAME):
+        path = Path(data_dir) / name
+        if not path.is_file():
+            result.append({"name": name, "exists": False, "mode": None, "ok": True})
+            continue
+        try:
+            mode = path.stat().st_mode & 0o777
+        except OSError:
+            result.append({"name": name, "exists": True, "mode": None, "ok": False})
+            continue
+        result.append({"name": name, "exists": True, "mode": f"{mode:03o}", "ok": mode == 0o600})
+    return result
+
+
+def tail_log_lines(ctx: PanelContext, limit: int) -> list[dict[str, str]]:
+    """取最近若干条日志（日志本身不写密钥，故无需二次脱敏）。"""
+    entries: list[dict[str, str]] = []
+    logs_dir = ctx.data_dir / "logs"
+    for name in ("scheduler.log", "panel-events.log", "lifecycle.log"):
+        path = logs_dir / name
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()[-limit:]
+        except OSError:
+            continue
+        for raw in lines:
+            text = raw.rstrip("\n")
+            if not text:
+                continue
+            stamp, _, rest = text.partition(" ")
+            lowered = text.lower()
+            level = "error" if "error" in lowered else "warn" if "block" in lowered else "info"
+            entries.append({"time": stamp, "level": level, "source": name, "text": rest or text})
+    entries.sort(key=lambda item: item["time"])
+    return entries[-limit:]
+
+
+class PanelServer(ThreadingHTTPServer):
+    """带上下文的 HTTP 服务。"""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], ctx: PanelContext) -> None:
+        self.ctx = ctx
+        super().__init__(address, PanelHandler)
+
+
+class PanelHandler(BaseHTTPRequestHandler):
+    """请求处理器。"""
+
+    server_version = "naruto-fnos-panel"
+    protocol_version = "HTTP/1.0"
+
+    @property
+    def ctx(self) -> PanelContext:
+        """上下文挂在 server 上（handler 由 socketserver 实例化，无法传参）。"""
+        server = self.server
+        if not isinstance(server, PanelServer):
+            raise RuntimeError("PanelHandler 必须挂在 PanelServer 上")
+        return server.ctx
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        """覆盖默认实现：请求行可能带 cookie，一律不落日志。"""
+        return
+
+    def _send(
+        self,
+        status: int,
+        body: dict[str, Any] | list[Any] | str | bytes,
+        ctype: str = "application/json; charset=utf-8",
+        extra: list[tuple[str, str]] | None = None,
+    ) -> None:
+        if isinstance(body, (dict, list)):
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        elif isinstance(body, str):
+            raw = body.encode("utf-8")
+        else:
+            raw = body
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for key, value in extra or []:
+            self.send_header(key, value)
+        self.end_headers()
+        if raw:
+            self.wfile.write(raw)
+
+    def _error(self, status: int, code: str, message: str = "") -> None:
+        self._send(status, {"error": {"code": code, "message": message or code}})
+
+    def _token(self) -> str | None:
+        return parse_cookies(self.headers.get("Cookie", "")).get(auth.COOKIE_NAME)
+
+    def _authenticated(self) -> bool:
+        return self.ctx.sessions.touch(self._token())
+
+    def _read_json(self) -> tuple[dict[str, Any] | None, int]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None, 400
+        if length < 0 or length > MAX_BODY_BYTES:
+            return None, 413
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            return {}, 200
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None, 400
+        if not isinstance(payload, dict):
+            return None, 400
+        return payload, 200
+
+    def _client_ip(self) -> str:
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _serve_static(self, name: str) -> bool:
+        """从包内静态目录提供文件；不可用返回 False。"""
+        web = self.ctx.web_dir
+        if web is None:
+            return False
+        try:
+            root = web.resolve()
+            target = (web / name).resolve()
+            target.relative_to(root)
+        except (OSError, ValueError):
+            return False
+        if not target.is_file():
+            return False
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+        }.get(target.suffix, "application/octet-stream")
+        self._send(200, target.read_bytes(), ctype)
+        return True
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        ctx = self.ctx
+
+        if path in ("/", "/index.html"):
+            if self._authenticated():
+                if self._serve_static("index.html"):
+                    return
+                self._send(200, dashboard_html(), "text/html; charset=utf-8")
+                return
+            initial = None
+            if auth.initial_password_pending(ctx.data_dir):
+                initial = auth.consume_initial_password(ctx.data_dir)
+                if initial:
+                    append_event(ctx, "initial_password_shown_once")
+            self._send(401, login_html(initial), "text/html; charset=utf-8")
+            return
+
+        if path in ("/login.html", "/first-run.html") or path.startswith("/assets/"):
+            if self._serve_static(path.lstrip("/")):
+                return
+            self._error(404, "not_found", "静态资源不存在")
+            return
+
+        if not path.startswith("/api/"):
+            self._error(404, "not_found", "接口不存在")
+            return
+        if path in ("/api/auth/login", "/api/login"):
+            self._error(405, "method_not_allowed", "请用 POST 登录")
+            return
+        if not self._authenticated():
+            self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
+            return
+
+        if path == "/api/status":
+            self._send(200, self._status_payload())
+            return
+        if path in ("/api/config", "/api/settings"):
+            self._send(200, self._config_payload())
+            return
+        if path == "/api/selfcheck":
+            self._send(200, self._selfcheck_payload())
+            return
+        if path == "/api/session":
+            self._send(200, self._session_payload())
+            return
+        if path == "/api/tasks":
+            self._send(200, self._tasks_payload())
+            return
+        if path == "/api/qr":
+            self._send(200, self._qr_payload())
+            return
+        if path == "/api/qr/image":
+            snapshot = ctx.qr.snapshot()
+            if snapshot.state in (STATE_PENDING_SCAN, STATE_WAITING_SCAN):
+                self._error(409, config.E_NOT_READY, "二维码图像生成尚未接入会话层")
+            else:
+                self._error(409, config.E_QR_CONSUMED, "二维码已失效，请重新获取")
+            return
+        if path == "/api/live":
+            self._error(409, config.E_NOT_READY, "游戏层未就绪，暂无实时画面")
+            return
+        if path == "/api/screenshot":
+            self._error(409, config.E_NOT_READY, "暂无画面")
+            return
+        if path == "/api/schedule":
+            schedule = read_json_file(self.ctx.paths()["schedule"], None)
+            if not isinstance(schedule, dict):
+                schedule = {"enabled": False, "daily_at": "20:00", "simulate_fail": False}
+            self._send(200, schedule)
+            return
+        if path == "/api/logs":
+            query = parse_qs(parsed.query)
+            raw_limit = (query.get("limit") or [str(LOG_TAIL_DEFAULT)])[0]
+            try:
+                limit = max(1, min(LOG_TAIL_MAX, int(raw_limit)))
+            except ValueError:
+                limit = LOG_TAIL_DEFAULT
+            self._send(200, {"entries": tail_log_lines(ctx, limit)})
+            return
+        self._error(404, "not_found", "接口不存在")
+
+    def do_PUT(self) -> None:
+        path = urlparse(self.path).path
+        if path != "/api/config/panel":
+            self._error(404, "not_found", "接口不存在")
+            return
+        if not self._authenticated():
+            self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
+            return
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        if "port" not in payload:
+            self._error(400, config.E_PORT_INVALID, "缺少 port 字段")
+            return
+        try:
+            config.set_panel_port(self.ctx.data_dir, payload["port"])
+        except config.PortError as exc:
+            status_code = {
+                config.E_PORT_INVALID: 400,
+                config.E_PORT_OUT_OF_RANGE: 400,
+                config.E_PORT_RESERVED: 400,
+                config.E_PORT_READ_ONLY: 403,
+                config.E_PORT_IN_USE: 409,
+                config.E_PORT_BIND_PERM: 400,
+            }.get(exc.code, 400)
+            append_event(self.ctx, f"port_change_rejected code={exc.code}")
+            self._error(status_code, exc.code, str(exc))
+            return
+        append_event(self.ctx, "port_changed (needs restart)")
+        self._send(
+            200,
+            {"panel": self.ctx.panel().as_dict(), "needs_restart": True},
+        )
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if not path.startswith("/api/"):
+            self._error(404, "not_found", "接口不存在")
+            return
+        if path in ("/api/auth/login", "/api/login"):
+            self._handle_login()
+            return
+        if not self._authenticated():
+            self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
+            return
+
+        if path in ("/api/logout", "/api/auth/logout"):
+            self.ctx.sessions.drop(self._token())
+            self._send(204, b"", extra=[("Set-Cookie", self._clear_cookie())])
+            return
+        if path in ("/api/auth/password", "/api/password"):
+            self._handle_password()
+            return
+        if path == "/api/auth/first-run-ack":
+            self._send(200, {"password_changed": auth.password_changed(self.ctx.data_dir)})
+            return
+        if path in ("/api/config/lan", "/api/network"):
+            self._handle_lan()
+            return
+        if path == "/api/schedule":
+            self._handle_schedule()
+            return
+        if path == "/api/qr/refresh":
+            self._handle_qr_refresh()
+            return
+        if path == "/api/qr/release":
+            self.ctx.qr.release()
+            self._send(204, b"")
+            return
+        if path == "/api/run":
+            self._error(409, config.E_BUSY, "任务执行器尚未接入")
+            return
+        self._error(404, "not_found", "接口不存在")
+
+    def _cookie(self, token: str) -> str:
+        return (
+            f"{auth.COOKIE_NAME}={token}; Max-Age={auth.SESSION_IDLE_SECONDS}; "
+            "Path=/; HttpOnly; SameSite=Lax"
+        )
+
+    def _clear_cookie(self) -> str:
+        return f"{auth.COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax"
+
+    def _status_payload(self) -> dict[str, Any]:
+        panel = self.ctx.panel()
+        return {
+            "app": APPNAME,
+            "version": self.ctx.version,
+            "bind_host": panel.host,
+            "port": panel.port,
+            "running_port": panel.running_port,
+            "port_source": panel.port_source,
+            "cookie_name": auth.COOKIE_NAME,
+            "data_dir": str(self.ctx.data_dir),
+            "now": now_iso(),
+        }
+
+    def _config_payload(self) -> dict[str, Any]:
+        panel = self.ctx.panel()
+        network = read_json_file(self.ctx.paths()["network"], {})
+        if not isinstance(network, dict):
+            network = {}
+        return {
+            "panel": panel.as_dict(),
+            "lan": {"enabled": bool(network.get("allow_lan"))},
+            "base_path": "",
+            "version": self.ctx.version,
+        }
+
+    def _selfcheck_payload(self) -> dict[str, Any]:
+        panel = self.ctx.panel()
+        return {
+            "secret_files": secret_modes(self.ctx.data_dir),
+            "password_changed": auth.password_changed(self.ctx.data_dir),
+            "bind": {
+                "host": panel.host,
+                "port": panel.port,
+                "running_port": panel.running_port,
+                "source": panel.port_source,
+            },
+            "port_error": panel.port_error,
+            "fnos_entry": {"reachable": None, "note": "阶段 5 实机验收后回填，null 表示未检测"},
+            "sessions": self.ctx.sessions.count(),
+            "version": self.ctx.version,
+        }
+
+    def _session_payload(self) -> dict[str, Any]:
+        state = read_json_file(self.ctx.paths()["session_state"], {})
+        if not isinstance(state, dict):
+            state = {}
+        layers: dict[str, Any] = {}
+        for key in ("start_layer", "game_layer"):
+            raw = state.get(key)
+            record = raw if isinstance(raw, dict) else {}
+            layer_state = str(record.get("state", "unknown"))
+            layers[key] = {
+                "state": layer_state if layer_state in LAYER_STATES else "unknown",
+                "reason": record.get("reason"),
+                "last_ok_at": record.get("last_ok_at"),
+                "expires_at": record.get("expires_at"),
+            }
+        run_raw = state.get("run")
+        run = run_raw if isinstance(run_raw, dict) else {}
+        run_state = str(run.get("state", "idle"))
+        return {
+            "server_time": now_iso(),
+            "start_layer": layers["start_layer"],
+            "game_layer": layers["game_layer"],
+            "run": {
+                "id": run.get("id"),
+                "state": run_state if run_state in RUN_STATES else "idle",
+                "current_task": run.get("current_task"),
+                "started_at": run.get("started_at"),
+                "finished_at": run.get("finished_at"),
+            },
+            "next_run_at": state.get("next_run_at"),
+        }
+
+    def _tasks_payload(self) -> dict[str, Any]:
+        task_state = read_json_file(self.ctx.paths()["task_state"], {})
+        current: dict[str, Any] = {}
+        if isinstance(task_state, dict):
+            candidate = task_state.get("tasks")
+            if isinstance(candidate, dict):
+                current = candidate
+        tasks: list[dict[str, Any]] = []
+        for task_id in TASK_ORDER:
+            raw = current.get(task_id)
+            record = raw if isinstance(raw, dict) else {}
+            status = str(record.get("status", "pending"))
+            tasks.append(
+                {
+                    "id": task_id,
+                    "title": TASK_TITLES[task_id],
+                    "status": status if status in TASK_STATES else "pending",
+                    "finished_at": record.get("finished_at"),
+                    "reason": record.get("reason"),
+                }
+            )
+        return {"order": list(TASK_ORDER), "tasks": tasks}
+
+    def _qr_payload(self) -> dict[str, Any]:
+        snapshot = self.ctx.qr.snapshot()
+        payload = snapshot.as_dict()
+        remaining = int(payload.get("remaining_seconds") or 0)
+        payload["expires_at"] = (
+            None if remaining <= 0 else (self._now_plus(remaining))
+        )
+        return payload
+
+    def _now_plus(self, seconds: int) -> str:
+        from datetime import datetime, timedelta
+
+        return (datetime.now().astimezone() + timedelta(seconds=seconds)).isoformat(
+            timespec="seconds"
+        )
+
+    def _handle_login(self) -> None:
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        password = payload.get("password")
+        if not isinstance(password, str) or not auth.verify_password(self.ctx.data_dir, password):
+            append_event(self.ctx, f"auth_fail ip={self._client_ip()}")
+            self._error(401, "invalid_credentials", "密码错误")
+            return
+        token = self.ctx.sessions.create()
+        append_event(self.ctx, f"auth_ok ip={self._client_ip()}")
+        self._send(200, {"ok": True}, extra=[("Set-Cookie", self._cookie(token))])
+
+    def _handle_password(self) -> None:
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        old = payload.get("old_password", payload.get("old"))
+        new = payload.get("new_password", payload.get("new"))
+        if not isinstance(old, str) or not isinstance(new, str):
+            self._error(400, "bad_request", "需要 old_password 与 new_password")
+            return
+        if not auth.verify_password(self.ctx.data_dir, old):
+            self._error(401, "invalid_credentials", "当前密码错误")
+            return
+        if len(new) < 8:
+            self._error(400, "password_too_short", "新密码至少 8 位")
+            return
+        if new == old:
+            self._error(400, "password_unchanged", "新密码不能与旧密码相同")
+            return
+        auth.set_password(self.ctx.data_dir, new)
+        self.ctx.sessions.clear()
+        append_event(self.ctx, "password_changed")
+        self._send(204, b"", extra=[("Set-Cookie", self._clear_cookie())])
+
+    def _handle_lan(self) -> None:
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        allow_lan = payload.get("allow_lan", payload.get("enabled"))
+        accept_risk = payload.get("accept_risk")
+        password = payload.get("password")
+        if not isinstance(allow_lan, bool):
+            self._error(400, "bad_request", "缺少 enabled")
+            return
+        if not isinstance(password, str) or not auth.verify_password(self.ctx.data_dir, password):
+            self._error(401, "invalid_credentials", "开启局域网需要当前密码")
+            return
+        if allow_lan and accept_risk is not True:
+            self._error(400, "risk_not_accepted", "开启局域网需要显式确认风险")
+            return
+        path = self.ctx.paths()["network"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        auth.atomic_write_json(
+            path, {"allow_lan": allow_lan, "risk_ack": bool(accept_risk), "updated_at": now_iso()}
+        )
+        append_event(self.ctx, f"network allow_lan={str(allow_lan).lower()}")
+        self._send(200, {"enabled": allow_lan, "restart_required": True})
+
+    def _handle_schedule(self) -> None:
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        path = self.ctx.paths()["schedule"]
+        current = read_json_file(path, None)
+        if not isinstance(current, dict):
+            current = {"enabled": False, "daily_at": "20:00", "simulate_fail": False}
+        if "enabled" in payload:
+            if not isinstance(payload["enabled"], bool):
+                self._error(400, "bad_request", "enabled 必须是布尔值")
+                return
+            current["enabled"] = payload["enabled"]
+        if "daily_at" in payload:
+            value = payload["daily_at"]
+            if not isinstance(value, str) or not _is_hhmm(value):
+                self._error(400, "bad_daily_at", "daily_at 必须是 HH:MM")
+                return
+            current["daily_at"] = value
+        if "simulate_fail" in payload:
+            if not isinstance(payload["simulate_fail"], bool):
+                self._error(400, "bad_request", "simulate_fail 必须是布尔值")
+                return
+            current["simulate_fail"] = payload["simulate_fail"]
+        current["updated_at"] = now_iso()
+        auth.atomic_write_json(path, current)
+        append_event(
+            self.ctx,
+            "schedule enabled=%s daily_at=%s simulate_fail=%s"
+            % (
+                str(bool(current.get("enabled"))).lower(),
+                current.get("daily_at"),
+                str(bool(current.get("simulate_fail"))).lower(),
+            ),
+        )
+        self._send(200, current)
+
+    def _handle_qr_refresh(self) -> None:
+        try:
+            snapshot = self.ctx.qr.refresh()
+        except ScanPending as exc:
+            self._error(409, config.E_SCAN_PENDING, str(exc))
+            return
+        except RateLimited as exc:
+            self._error(429, config.E_REFRESH_RATE_LIMITED, str(exc))
+            return
+        payload = snapshot.as_dict()
+        payload["expires_at"] = self._now_plus(int(payload.get("remaining_seconds") or 0))
+        self._send(200, payload)
+
+
+def _is_hhmm(value: str) -> bool:
+    """校验 HH:MM（00:00-23:59）。"""
+    if len(value) != 5 or value[2] != ":":
+        return False
+    hours, minutes = value[:2], value[3:]
+    return hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60
+
+
+def _escape(text: str) -> str:
+    """HTML 转义（初始密码只在这里出现一次）。"""
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def login_html(initial_password: str | None) -> str:
+    """兜底登录页（包内没有静态资源时使用）。"""
+    banner = ""
+    if initial_password:
+        banner = (
+            '<div class="note"><b>首次启动初始密码（只展示一次）</b><br><code>'
+            + _escape(initial_password)
+            + "</code><br>请登录后立即修改密码。</div>"
+        )
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        "<title>火影日常小助手 登录</title><style>"
+        "body{font-family:system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#222}"
+        "input{padding:8px;width:70%}button{padding:8px 16px;margin-left:8px}"
+        ".note{background:#fff8e1;border:1px solid #e0b000;padding:12px;border-radius:6px;margin-bottom:16px}"
+        ".err{color:#b00020;margin-top:8px}code{font-size:1.1em}</style></head><body>"
+        "<h2>火影日常小助手</h2>"
+        + banner
+        + '<p>请输入面板密码登录。</p><form onsubmit="return login()">'
+        '<input id="pw" type="password" autocomplete="current-password" placeholder="面板密码" required>'
+        '<button type="submit">登录</button></form><div id="msg" class="err"></div>'
+        "<script>async function login(){"
+        "const pw=document.getElementById('pw').value;"
+        "const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({password:pw})});"
+        "if(r.ok){location.reload();}else{document.getElementById('msg').textContent='登录失败';}"
+        "return false;}</script></body></html>"
+    )
+
+
+def dashboard_html() -> str:
+    """兜底主页面（包内没有静态资源时使用）。"""
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        "<title>火影日常小助手</title></head><body>"
+        "<h2>火影日常小助手</h2><p>面板已启动；静态界面资源缺失时显示此页。</p>"
+        "<p><button onclick=\"load()\">刷新状态</button> "
+        "<button onclick=\"logout()\">退出登录</button></p><pre id=\"out\">读取中…</pre>"
+        "<script>async function load(){const r=await fetch('/api/status');"
+        "document.getElementById('out').textContent=r.ok?JSON.stringify(await r.json(),null,2):'会话已失效';}"
+        "async function logout(){await fetch('/api/auth/logout',{method:'POST'});location.reload();}"
+        "load();</script></body></html>"
+    )
+
+
+def build_context(
+    data_dir: Path | None = None,
+    app_dest: Path | None = None,
+    *,
+    version: str | None = None,
+    web_dir: Path | None = None,
+    qr_clock: Callable[[], float] | None = None,
+    qr_ttl: int | None = None,
+) -> PanelContext:
+    """构造上下文：建目录、收紧 secret、生成初始密码。"""
+    data = Path(data_dir) if data_dir is not None else resolve_data_dir()
+    dest = Path(app_dest) if app_dest is not None else resolve_app_dest()
+    if version is None:
+        try:
+            version = (dest / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            version = "0.0.0"
+    ctx = PanelContext(data_dir=data, app_dest=dest, version=version or "0.0.0")
+    kwargs: dict[str, Any] = {}
+    if qr_clock is not None:
+        kwargs["clock"] = qr_clock
+    if qr_ttl is not None:
+        kwargs["ttl_seconds"] = qr_ttl
+    ctx.qr = QrTracker(**kwargs)
+    ctx.web_dir = web_dir if web_dir is not None else dest / "panel" / "web"
+    ensure_dirs(ctx)
+    if auth.ensure_auth(data):
+        append_event(ctx, "initial_password_generated (value not logged)")
+    return ctx
+
+
+def build_server(
+    ctx: PanelContext,
+    host: str | None = None,
+    port: int | None = None,
+) -> PanelServer:
+    """按上下文里的端口建服务；端口不可用抛 PortError（不静默换端口）。"""
+    panel = ctx.panel()
+    bind_host = host or panel.host
+    bind_port = panel.port if port is None else port
+    try:
+        server = PanelServer((bind_host, bind_port), ctx)
+    except PermissionError as exc:
+        raise config.PortError(config.E_PORT_BIND_PERM, f"没有权限绑定 {bind_host}:{bind_port}") from exc
+    except OSError as exc:
+        raise config.PortError(
+            config.E_PORT_IN_USE, f"端口 {bind_port} 已被占用，请换一个；不会自动改端口"
+        ) from exc
+    if ctx.running_port is None:
+        ctx.running_port = int(server.server_address[1])
+    return server
+
+
+def serve_in_thread(ctx: PanelContext) -> tuple[PanelServer, threading.Thread]:
+    """测试用：后台起服务线程，返回 (server, thread) 以便关闭。"""
+    server = build_server(ctx)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def main() -> int:
+    """面板进程入口：日志必打实际绑定地址、端口来源与配置路径。"""
+    ctx = build_context()
+    panel = ctx.panel()
+    append_event(
+        ctx,
+        f"startup version={ctx.version} bind={panel.host} port={panel.port} "
+        f"port_source={panel.port_source} entry_mode={panel.entry_mode} "
+        f"config={panel.path} cookie={auth.COOKIE_NAME}",
+    )
+    try:
+        server = build_server(ctx)
+    except config.PortError as exc:
+        append_event(ctx, f"bind_failed code={exc.code} port={panel.port}")
+        print(f"{now_iso()} {exc.code} {exc}", flush=True)
+        return 1
+    print(
+        f"{now_iso()} panel listening on {panel.host}:{ctx.running_port} "
+        f"version={ctx.version} port_source={panel.port_source}",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0

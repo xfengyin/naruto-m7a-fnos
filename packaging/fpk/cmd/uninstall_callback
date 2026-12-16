@@ -1,3 +1,28 @@
 #!/bin/bash
-# 卸载回调（占位）：只写 uninstalled_at，不删历史数据。
+# 卸载回调：停掉本应用面板进程、只删本应用 cron 标记行、数据目录保留并记 uninstalled_at。
+set -u
+DATA="${TRIM_PKGVAR:-/vol1/@appdata/com.naruto.fnos}"
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/com.naruto.fnos}"
+PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
+CRON_MARK="naruto-scheduler"
+export PYTHONPATH="$APPDEST/app"
+export NARUTO_DATA_DIR="$DATA"
+export NARUTO_APP_DEST="$APPDEST"
+
+"$APPDEST/cmd/main" stop >/dev/null 2>&1 || true
+
+if command -v crontab >/dev/null 2>&1; then
+    tmp="$(mktemp "$DATA/run/cron.XXXXXX" 2>/dev/null)" || tmp=""
+    if [ -n "$tmp" ]; then
+        ( crontab -l 2>/dev/null | grep -vF "$CRON_MARK" ) > "$tmp" 2>/dev/null || true
+        if [ -s "$tmp" ]; then
+            crontab "$tmp" >/dev/null 2>&1 || true
+        else
+            crontab -r >/dev/null 2>&1 || true
+        fi
+        rm -f "$tmp"
+    fi
+fi
+
+"$PYTHON" -m naruto_fnos.shell.lifecycle uninstall
 exit 0

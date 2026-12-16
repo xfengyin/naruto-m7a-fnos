@@ -119,6 +119,37 @@ def test_is_local_direct_rejects_proxy_headers_and_unix() -> None:
     assert local_direct(transport_is_unix=True) is False
 
 
+@pytest.mark.parametrize(
+    "header",
+    ["x-forwarded-for", "x-real-ip", "forwarded", "via", "x-forwarded-host"],
+)
+def test_is_local_direct_rejects_empty_proxy_header(header: str) -> None:
+    """头部存在但值为空，同样是反代痕迹：必须按「远端」处理（DEFECT-local-only-empty-forwarded-for）。"""
+    assert local_direct(headers={header: ""}) is False
+
+
+def test_is_local_direct_header_name_is_case_insensitive() -> None:
+    assert local_direct(headers={"X-Forwarded-For": ""}) is False
+    assert local_direct(headers={"X-Forwarded-For": "203.0.113.7"}) is False
+
+
+def test_local_only_returns_401_for_empty_forwarded_header(
+    panel: tuple[PanelContext, PanelServer],
+) -> None:
+    """回归：local_only 下空值 X-Forwarded-For 也必须 401（曾实测 200）。"""
+    ctx, server = panel
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_LOCAL_ONLY)
+
+    status, _body, _headers = call(server, "GET", "/api/config")
+    assert status == 200, "没有反代头时本机直连应免密"
+
+    status, body, _headers = call(
+        server, "GET", "/api/config", headers={"X-Forwarded-For": ""}
+    )
+    assert status == 401, "空值反代头不得当成直连"
+    assert body["error"]["code"] == "unauthorized"
+
+
 def test_is_local_direct_normalizes_mapped_ipv6() -> None:
     assert guards.normalize_ip("::ffff:127.0.0.1") == "127.0.0.1"
     assert local_direct(client_ip="::ffff:127.0.0.1") is True

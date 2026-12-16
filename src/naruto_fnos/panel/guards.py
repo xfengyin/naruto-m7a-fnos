@@ -97,7 +97,10 @@ def is_local_direct(
     """判断这次请求是否真的是「本机直连」。任何不确定都返回 False。"""
     if transport_is_unix:
         return False
-    if any(headers.get(name) for name in PROXY_HEADERS):
+    lowered = {str(key).lower(): value for key, value in headers.items()}
+    # 只判「头部是否存在」：`X-Forwarded-For:`（空值）同样是反代留下的痕迹，
+    # 不能因为值为空就当成直连（测试工程师抓到过这条漏判）。
+    if any(name in lowered for name in PROXY_HEADERS):
         return False
     if normalize_ip(client_ip) not in LOOPBACK_HOSTS:
         return False
@@ -111,7 +114,7 @@ def is_local_direct(
     if host_name not in LOOPBACK_HOSTS or host_port != running_port:
         return False
 
-    origin = headers.get("origin")
+    origin = lowered.get("origin")
     if origin:
         parsed = parse_host_port(origin)
         if parsed is None:
@@ -133,7 +136,7 @@ def csrf_error(
         return None
     if headers.get(REQUEST_HEADER, "").strip() != "1":
         return E_MISSING_REQUEST_HEADER
-    origin = headers.get("origin")
+    origin = lowered.get("origin")
     if origin:
         parsed = parse_host_port(origin)
         if parsed is None:

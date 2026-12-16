@@ -693,7 +693,9 @@ def _is_hhmm(value: str) -> bool:
 
 def _escape(text: str) -> str:
     """HTML 转义（初始密码只在这里出现一次）。"""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    return (
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    )
 
 
 def login_html(initial_password: str | None) -> str:

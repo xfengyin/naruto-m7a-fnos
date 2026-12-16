@@ -87,7 +87,6 @@ def login(ctx: PanelContext, server: PanelServer) -> str:
 # ---------------- 本机直连判定 ----------------
 
 
-
 def local_direct(
     *,
     client_ip: str = "127.0.0.1",

@@ -183,6 +183,12 @@ jobs:
           grep -q "fail=0" /tmp/gate-nc.txt || {
             echo "::error::负控存在失败项"; exit 1; }
 
+      - name: Check gateway socket consistency
+        # ui/config 声明的 gatewaySocket 必须与代码里唯一常量 GATEWAY_SOCKET_NAME 一致，
+        # 且代码真的用该常量做 AF_UNIX 监听。2026-12-16 的真事故：配置写了 panel.sock，
+        # 代码从未创建 → 包装得上、应用入口 502，CI 当时完全看不出来。
+        run: python scripts/check_gateway_socket.py
+
       - name: Check CI summary wiring
         # 断言除 summary 外的每个 job 都被 summary 的 needs 与判定覆盖，
         # 防止「新加 job 忘了接线」造成它红了也挡不住合并（测试工程师提的假绿点）。

@@ -29,6 +29,7 @@ include = ["naruto_fnos", "naruto_fnos.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "-q --strict-markers"
@@ -44,6 +45,7 @@ ignore = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
+mypy_path = "src"
 files = ["src", "tests", "scripts"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true

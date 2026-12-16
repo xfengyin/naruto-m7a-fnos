@@ -67,8 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     assets, skipped = iter_assets(root)
     print(f"PANEL-ROOT: {root}")
     print(f"PANEL-ASSETS: {len(assets)}")
-    for item in skipped:
-        print(f"PANEL-SKIP-ASSET: {item}（开发工具目录，不参与发布界面检查）")
+    for skipped_asset in skipped:
+        print(f"PANEL-SKIP-ASSET: {skipped_asset}（开发工具目录，不参与发布界面检查）")
 
     if not assets:
         print("PANEL-SKIP: 面板前端资产为 0（#12 实现后本检查自动生效）")
@@ -78,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     for path in assets:
         findings.extend(check_file(path))
 
-    for item in findings:
-        print(f"PANEL-FINDING: {item}")
+    for finding in findings:
+        print(f"PANEL-FINDING: {finding}")
     if findings:
         print(f"PANEL-FAIL: {len(findings)} 处问题")
         return 1

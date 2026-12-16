@@ -31,10 +31,21 @@ def test_driver_protocol_is_structural() -> None:
     """runtime_checkable：第三方实现只需结构匹配，不强制继承。"""
 
     class Fake:
-        def launch(self, target: str) -> None: ...
-        def capture_frame(self) -> bytes: ...
-        def click(self, x: int, y: int) -> None: ...
-        def observe(self) -> dict[str, str]: ...
+        def __init__(self) -> None:
+            self.target: str = ""
+            self.clicks: list[tuple[int, int]] = []
+
+        def launch(self, target: str) -> None:
+            self.target = target
+
+        def capture_frame(self) -> bytes:
+            return b""
+
+        def click(self, x: int, y: int) -> None:
+            self.clicks.append((x, y))
+
+        def observe(self) -> dict[str, str]:
+            return {}
 
     assert isinstance(Fake(), DeviceDriver)
 
@@ -43,6 +54,9 @@ def test_driver_protocol_rejects_incomplete_impl() -> None:
     """负控：只有一半动作的实现必须不被认为是驱动，否则契约形同虚设。"""
 
     class Half:
-        def launch(self, target: str) -> None: ...
+        def launch(self, target: str) -> None:
+            self.target = target
+
+        target: str = ""
 
     assert not isinstance(Half(), DeviceDriver)

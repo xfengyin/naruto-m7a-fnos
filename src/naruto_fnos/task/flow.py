@@ -110,6 +110,8 @@ class TaskFlow:
     per_task_seconds: int = PER_TASK_SECONDS
     round_seconds: int = ROUND_SECONDS
     clicks: int = 0
+    # 任务开始时回调（task id），结束时回调 None —— 面板据此显示 running/current_task。
+    progress: Callable[[str | None], None] | None = None
 
     def load_state(self) -> dict[str, object]:
         """读状态文件；坏掉按空处理。"""
@@ -155,6 +157,8 @@ class TaskFlow:
 
             record.status = ST_RUNNING
             record.started_at = self.now()
+            if self.progress is not None:
+                self.progress(task)
             try:
                 self._run_task(task, today, content_rect, started_ts)
             except UnverifiedAnchor as exc:
@@ -190,6 +194,8 @@ class TaskFlow:
             record.status = ST_DONE
             record.finished_at = self.now()
 
+        if self.progress is not None:
+            self.progress(None)
         result = RoundResult(
             state=round_state,
             started_at=started_at,

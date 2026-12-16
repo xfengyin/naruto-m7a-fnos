@@ -91,6 +91,9 @@ class PanelContext:
     driver: Any = None
     round_executor: Any = None
     run_lock: Any = field(default_factory=threading.Lock)
+    run_state: dict[str, Any] = field(default_factory=dict)
+    run_state_lock: Any = field(default_factory=threading.Lock)
+    session_probe: Any = None
     run_audit_path: Path | None = None
     # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）
     transport_is_unix: bool = False
@@ -626,6 +629,11 @@ class PanelHandler(BaseHTTPRequestHandler):
                     "started_at": task_state.get("started_at"),
                     "finished_at": task_state.get("finished_at"),
                 }
+            with self.ctx.run_state_lock:
+                live = dict(self.ctx.run_state)
+            if live:
+                # 运行中的内存状态优先：面板「立即执行」后立刻能看到 running。
+                run = {**run, **{k: v for k, v in live.items() if v is not None}}
             schedule = read_json_file(self.ctx.paths()["schedule"], {})
             next_run_at = schedule.get("daily_at") if isinstance(schedule, dict) else None
             payload = manager.as_dict(server_time=now_iso(), next_run_at=next_run_at)
@@ -827,12 +835,20 @@ class PanelHandler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 - 心跳失败只回状态，不重试
             captured = False
         status, reason = frames.status()
+        layers_summary: dict[str, str] = {}
+        probe = self.ctx.session_probe
+        if probe is not None and self.ctx.session is not None:
+            # 只判态：探测失败由 SessionProbe 落成 blocked(state_ambiguous)，不重试。
+            probed = probe.probe()
+            self.ctx.session.from_probe(probed)
+            layers_summary = {name: layer.state for name, layer in probed.items()}
         self._send(
             200,
             {
                 "driver_status": status,
                 "driver_reason": reason or self.ctx.driver_reason,
                 "captured": captured,
+                "layers": layers_summary,
             },
         )
 
@@ -848,10 +864,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._append_run_audit("busy", reason="already_running", clicks=0)
             self._error(409, config.E_BUSY, "已有一轮在执行，请稍后")
             return
+        started_at = now_iso()
+        self._set_run_state(state="running", current_task=None, started_at=started_at)
         try:
             frames = ctx.frames
             frame = frames.latest() if frames is not None else None
             if frame is None:
+                self._set_run_state(state="blocked", current_task=None, finished_at=now_iso())
                 self._append_run_audit("blocked", reason="no_frame", clicks=0)
                 self._send(
                     200,
@@ -879,6 +898,13 @@ class PanelHandler(BaseHTTPRequestHandler):
                         break
             else:
                 reason = "layer_not_ready"
+            self._set_run_state(
+                state=state,
+                current_task=None,
+                finished_at=now_iso(),
+                reason=reason,
+                clicks=clicks,
+            )
             self._append_run_audit(state, reason=reason, clicks=clicks)
             self._send(
                 200,
@@ -892,6 +918,11 @@ class PanelHandler(BaseHTTPRequestHandler):
             )
         finally:
             ctx.run_lock.release()
+
+    def _set_run_state(self, **fields: Any) -> None:
+        """更新内存里的本轮状态（面板立即能看到 running）。"""
+        with self.ctx.run_state_lock:
+            self.ctx.run_state.update(fields)
 
     def _today(self) -> str:
         """本地日期（already_done 只认当天）。"""

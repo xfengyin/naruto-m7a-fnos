@@ -1,25 +1,43 @@
 [
-  {
-    "stepTitle": "面板端口",
-    "items": [
-      {
-        "type": "tips",
-        "helpText": "面板端口可自选，默认推荐 18765（已避开常见软件端口）。保存后需要重启应用生效；若端口被占用，应用会在日志与面板里明确报错，不会自动改端口。"
-      },
-      {
-        "type": "input",
-        "key": "port",
-        "title": "面板端口",
-        "initValue": "18765",
-        "required": true
-      },
-      {
-        "type": "input",
-        "key": "entry_mode",
-        "title": "入口模式（socket/port，一般不用改）",
-        "initValue": "socket",
-        "required": false
-      }
-    ]
-  }
+    {
+        "stepTitle": "面板端口与入口",
+        "items": [
+            {
+                "type": "tips",
+                "helpText": "面板端口可自选，默认推荐 18765（已避开常见软件端口）。保存后需要重启应用生效；端口被占用时应用会在日志与面板里明确报错，不会自动改端口。"
+            },
+            {
+                "type": "text",
+                "field": "port",
+                "label": "面板端口",
+                "initValue": "18765",
+                "rules": [
+                    {
+                        "required": true,
+                        "message": "必须填写面板端口"
+                    },
+                    {
+                        "pattern": "^[0-9]{4,5}$",
+                        "message": "端口必须是 4-5 位数字"
+                    }
+                ]
+            },
+            {
+                "type": "select",
+                "field": "entry_mode",
+                "label": "入口模式",
+                "initValue": "socket",
+                "options": [
+                    {
+                        "label": "socket 网关（推荐，与端口解耦）",
+                        "value": "socket"
+                    },
+                    {
+                        "label": "端口转发（回退）",
+                        "value": "port"
+                    }
+                ]
+            }
+        ]
+    }
 ]

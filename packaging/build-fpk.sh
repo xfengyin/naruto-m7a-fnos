@@ -1,8 +1,8 @@
 #!/bin/bash
 # FPK 构建脚本：把仓库里的 Python 包与前端静态资源装进 FPK 布局，再调 fnpack。
 #
-# 口径：用 fnpack 打包，不用 FPK Studio；**只在 fnOS 主机上手工执行，不在 CI 跑**
-# （CI 只做 lint/单测/面板静态检查，见 .github/workflows/ci.yml）。
+# 口径：用 fnpack 打包，不用 FPK Studio。fnpack 由 CI 在 runner 上安装（官方 CDN），
+# 也支持在 fnOS 主机上用系统自带的 fnpack 手工执行；两者用同一个脚本，产物一致。
 #
 # 用法：packaging/build-fpk.sh <版本号，如 0.1.0> [输出目录]
 set -euo pipefail
@@ -10,6 +10,13 @@ set -euo pipefail
 VERSION="${1:?用法: build-fpk.sh <版本号> [输出目录]}"
 OUTDIR="${2:-$(cd "$(dirname "$0")/.." && pwd)/dist}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# 输出目录先转绝对路径：下面会 cd 到临时目录调用 fnpack，相对路径会被解析到临时目录，
+# 随后被 trap 清理掉（本脚本踩过这个坑，产物"打包成功"却找不到）。
+case "$OUTDIR" in
+    /*) : ;;
+    *) OUTDIR="$ROOT/$OUTDIR" ;;
+esac
+mkdir -p "$OUTDIR"
 WORKDIR="$(mktemp -d)"
 PKG="$WORKDIR/com.naruto.fnos"
 

@@ -127,10 +127,7 @@ class TaskFlow:
         record = tasks.get(task)
         if not isinstance(record, dict):
             return False
-        return (
-            state.get("date") == today
-            and record.get("status") in (ST_DONE, ST_ALREADY_DONE)
-        )
+        return state.get("date") == today and record.get("status") in (ST_DONE, ST_ALREADY_DONE)
 
     def run_round(self, today: str, *, content_rect: tuple[int, int, int, int]) -> RoundResult:
         """执行一轮；失败/阻塞立即停止，不重试、不跳步。"""

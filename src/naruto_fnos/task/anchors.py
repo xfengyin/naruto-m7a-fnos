@@ -117,9 +117,7 @@ class AnchorRegistry:
             raise AnchorError("阶段 2/3 不允许 verified=true")
         self.anchors[anchor.anchor_id] = anchor
 
-    def set_prep(
-        self, anchor_id: str, roi: tuple[float, float, float, float]
-    ) -> Anchor:
+    def set_prep(self, anchor_id: str, roi: tuple[float, float, float, float]) -> Anchor:
         """标成 prep 候选（仍未验证，不得用于点击）。"""
         anchor = self.get(anchor_id)
         self._validate_roi(roi)

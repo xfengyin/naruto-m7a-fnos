@@ -34,6 +34,15 @@ class OkTransport:
     def click(self, x: int, y: int) -> None:
         raise AssertionError("未验证锚点绝不允许点击")
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes:
+        return PNG
+
+    def navigate(self, url: str) -> None:
+        pass
+
+    def evaluate(self, expression: str) -> object:
+        return None
+
 
 @pytest.fixture()
 def running(tmp_path: Path) -> Iterator[tuple[app_module.AppContext, int, Any]]:

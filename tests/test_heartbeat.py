@@ -38,6 +38,15 @@ class CountingTransport:
     def click(self, x: int, y: int) -> None:
         self.clicks += 1
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes:
+        return PNG
+
+    def navigate(self, url: str) -> None:
+        pass
+
+    def evaluate(self, expression: str) -> object:
+        return None
+
 
 def build(tmp_path: Path, *, fail: bool = False) -> tuple[app_module.AppContext, CountingTransport]:
     transport = CountingTransport(fail=fail)

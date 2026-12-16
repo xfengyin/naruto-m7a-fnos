@@ -19,9 +19,11 @@ from pathlib import Path
 
 from naruto_fnos.driver.chromium import ChromiumDriver, DriverNotReady
 from naruto_fnos.driver.frame import STATUS_NOT_READY, FrameStore
+from naruto_fnos.driver.start import StartLoginManager
 from naruto_fnos.panel.server import PanelContext, build_context
 from naruto_fnos.scheduler.executor import RoundExecutor
 from naruto_fnos.session.layers import SessionManager
+from naruto_fnos.session.probe import SessionProbe
 from naruto_fnos.task.anchors import AnchorRegistry, ClickTarget
 from naruto_fnos.task.flow import TaskFlow
 
@@ -51,6 +53,8 @@ class AppContext:
     registry: AnchorRegistry = field(default_factory=AnchorRegistry.default)
     flow: TaskFlow | None = None
     executor: RoundExecutor | None = None
+    session_probe: SessionProbe | None = None
+    qr_manager: StartLoginManager | None = None
 
 
 def build_app(
@@ -60,8 +64,13 @@ def build_app(
     driver_factory: DriverFactory | None = None,
     target: str = TARGET_START,
     version: str | None = None,
+    probe_factory: Callable[[ChromiumDriver], SessionProbe] | None = None,
 ) -> AppContext:
-    """先装配面板（永不因驱动失败而失败），再尽力启动驱动，最后装配执行器。"""
+    """先装配面板（永不因驱动失败而失败），再尽力启动驱动，最后装配执行器。
+
+    `probe_factory` 在驱动可用后调用（真实实现接 CDP，CI 用假实现）；驱动可用时
+    同时挂上扫码管理器（二维码只存内存，扫码人工完成）。
+    """
     data = Path(data_dir)
     panel = build_context(data, app_dest, version=version)
     app = AppContext(panel=panel)
@@ -102,6 +111,11 @@ def build_app(
     app.executor = RoundExecutor(session=app.session, flow=flow)
     # 任务开始时更新面板运行态（running + current_task），结束后清空。
     flow.progress = lambda task: _on_progress(panel, task)
+    # 驱动可用时挂上会话探测与扫码管理器（两者都只判态/产码，不点击任务目标）。
+    if app.driver is not None:
+        if probe_factory is not None:
+            app.session_probe = probe_factory(app.driver)
+        app.qr_manager = StartLoginManager(driver=app.driver, qr=panel.qr, target_url=target)
     _attach(panel, app)
     return app
 
@@ -113,7 +127,7 @@ def _on_progress(panel: PanelContext, task: str | None) -> None:
 
 
 def _attach(panel: PanelContext, app: AppContext) -> None:
-    """把会话/帧/驱动状态/执行器挂到面板上下文（面板据此出接口）。"""
+    """把会话/帧/驱动状态/执行器/探测/扫码管理器挂到面板上下文（面板据此出接口）。"""
     panel.session = app.session
     panel.frames = app.frames
     panel.driver = app.driver
@@ -121,6 +135,8 @@ def _attach(panel: PanelContext, app: AppContext) -> None:
     panel.driver_reason = app.driver_reason
     panel.round_executor = app.executor
     panel.run_audit_path = panel.data_dir / "run-audit.log"
+    panel.session_probe = app.session_probe
+    panel.qr_manager = app.qr_manager
 
 
 def capture_once(app: AppContext) -> str:

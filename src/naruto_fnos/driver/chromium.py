@@ -40,11 +40,21 @@ class Launcher(Protocol):
 
 
 class CdpTransport(Protocol):
-    """与浏览器的 CDP 交互（整帧 PNG + 几何 + 点击）。"""
+    """与浏览器的 CDP 交互（整帧 PNG + 几何 + 点击 + 页面操作）。
+
+    `evaluate`/`navigate`/`capture_clip` 供会话探测与二维码提取使用
+    （0.1.5 起真实实现接应用自起的 Chromium 调试端口；CI 用假实现验证接线）。
+    """
 
     def capture(self) -> tuple[bytes, tuple[int, int], tuple[int, int, int, int]]: ...
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes: ...
+
     def click(self, x: int, y: int) -> None: ...
+
+    def navigate(self, url: str) -> None: ...
+
+    def evaluate(self, expression: str) -> object: ...
 
 
 @dataclass

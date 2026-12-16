@@ -8,7 +8,7 @@
 ## 0. 通用约定
 
 - 全部接口同源、相对路径：`BASE = (config.base_path || "") + "/api"`，不得硬编码 host/端口。
-- **入口路径前缀（网关形态）**：平台网关转发 `/app/com.naruto.fnos/...` 时**不剥前缀、原样交给应用**；面板必须同时接受根路径与带前缀路径，`base_path` 由服务端下发（网关形态固定为 `/app/com.naruto.fnos`）。细则见 §1.1。
+- **入口路径前缀（网关形态）**：平台网关转发 `/app/<appname>/...` 时**不剥前缀、原样交给应用**；面板必须同时接受根路径与带前缀路径，`base_path` 由服务端下发（网关形态固定为 `/app/<短横线名>`）。细则见 §1.1。
 - 认证：cookie `naruto_session`（不叫 `m7a_session`）。**是否要求认证取决于 `auth.mode`（见 §8），不是无条件**：`off` 下任何请求都不 401；`local_only` 下只对「非本机直连」的请求 401；`always` 下全部 401（`/api/auth/login` 除外）。未通过时为 `401 {"error":{"code":"unauthorized"}}`。
 - **反 CSRF（所有模式、所有方法通用）**：非 GET 请求必须带请求头 `X-Naruto-Request: 1`，缺失 → `403 missing_request_header`；带 `Origin` 且不属于允许来源（自身回环 origin，或经 FNOS 入口时的同源 origin）→ `403 origin_rejected`。响应**永不**返回 `Access-Control-Allow-Origin`。理由：免密后没有 cookie 可被 CSRF 利用，但恶意网页仍可对 `127.0.0.1:18765` 发跨站表单 POST；自定义头无法被跨站表单伪造，且预检拿不到 CORS 许可。
 - 错误信封统一：`{"error":{"code":"<snake_case>","message":"<中文可读>"}}`，HTTP 4xx/5xx。
@@ -20,7 +20,7 @@
 | 决策 | 定稿 |
 | --- | --- |
 | 用户能否在面板改端口 | **能**（用户口径「面板设置里由用户修改」），前提是入口与端口解耦 |
-| 解耦方式 | `app/ui/config` 入口用 socket 网关（`gatewaySocket`+`gatewayPrefix=/app/com.naruto.fnos`），入口不再依赖端口 |
+| 解耦方式 | `app/ui/config` 入口用 socket 网关（`gatewaySocket`+`gatewayPrefix=/app/com-naruto-fnos`），入口不再依赖端口 |
 | 何时不可写 | 阶段 5 若 socket 网关实测不通、退回 `${port}` 入口（`entry_mode="port"`），则**面板端口只读**，改端口只在「应用中心 → 配置」 |
 | 谁决定 | 服务端以 `panel.port_editable` 下发；前端**只读该布尔值**决定显示输入框还是指引，不硬编码 |
 | 默认推荐端口 | `18765`（实测本机空闲、不在 `/etc/services`、不在保留清单） |
@@ -31,13 +31,21 @@
 
 ### §1.1 入口路径前缀与 socket 属组（网关形态，2026-12-16 15:30 增补）
 
-平台 `trim_http_cgi` 把 `/app/<appname>/...` 原样转给应用，**不剥前缀**（已装 ClaudeCode、meowtv 同形），所以只认根路径的面板会返回 404/白屏。这是 0.1.2 入口打不开的根因，现已固定为以下契约：
+平台 `trim_http_cgi` 把 `/app/<appname>/...` 原样转给应用，**不剥前缀**（已装 ClaudeCode、meowtv 同形），所以只认根路径的面板会返回 404/白屏。这是 0.1.2 入口打不开的根因之一，现已固定为以下契约：
 
-- **前缀归一化只有一处**：`PanelHandler._normalized_path()` 剥一次 `gateway.GATEWAY_PREFIX`（= `/app/com.naruto.fnos`，唯一来源 `src/naruto_fnos/gateway.py`）；`do_GET`/`do_POST`/`do_PUT` 与全部静态资源统一走它，因此根路径与带前缀路径都返回 200。
-- **无尾斜杠入口必须 301**：`GET/HEAD /app/com.naruto.fnos`（精确等于 `GATEWAY_PREFIX`、不带 `/`）→ `301 Location: /app/com.naruto.fnos/`。原因：`index.html` 的资源与接口用相对路径，无尾斜杠时浏览器解析到 `/app/assets/*` 而 404（2026-12-16 15:36 真机实测：入口 Not Found 根因）。只服务端一行，不重打前端；非 GET 不跳转，CSRF/认证语义不变。
-- **`base_path` 由服务端下发**：网关形态固定为 `/app/com.naruto.fnos`；前端用 `BASE = (cfg.base_path || "") + "/api"`，不得硬编码前缀，也不得假设 `base_path` 为空。
+**平台前缀命名约定（0.1.3 真机 Not Found 真根因，2026-12-16 15:48 定稿）**：FNOS 网关（`trim_http_cgi`，注册数据源为应用中心 `entry` 表，`source [sacentry]`）对带点 appname 的前缀一律用**短横线**，点号不被注册——`com.tencent.tgpa.turborxnas → /app/com-tencent-tgpa-turborxnas`、`cn.scnet.client → /app/cn-scnet-client`、`deepseek.harness → /app/deepseek-harness`（本机 15:11/15:41 两次全量重扫注册行实证）。**0.1.2/0.1.3 用点号 `/app/com.naruto.fnos`，trim_sac 解析 `ui/config` 时 gateway 字段为空（entry 表 `gateway_socket=''`、`gateway_prefix=''`），CGI 无 upstream 可注册 → 门户请求被 CGI 返回 Go 默认 404「Not Found」，请求根本到不了面板**。定稿：
+
+- **`app/ui/config`**：`gatewayPrefix: /app/com-naruto-fnos`、`url: /app/com-naruto-fnos/`（**带尾斜杠**，仿 tgpa/fnmedia-ext；顺带消除相对路径基准问题）。
+- **代码常量**：`gateway.GATEWAY_PREFIX = "/app/com-naruto-fnos"`（显式写死短横线，不得用 `APPNAME` 点号推导）；`base_path` 跟随下发。
+- **不保留点号兼容**：平台层点号永远 404，直连层也统一只认短横线，旧书签/缓存自然失效，不留双前缀攻击面。
+- **entry 表刷新**：`ui/config` 变更后必须「应用中心卸载 → 重装」让 trim_sac 重新解析写入 gateway 字段（升级不保证重写）；装完等 CGI 下一次全量重扫（约 30 分钟）或手动触发。
+- **`spike:true` 遗留**：`install_state.json` 的 `spike`/`note` 字段是 spike 包安装脚本写入的非平台字段（已装 tgpa 等无此字段），不影响网关注册；0.1.4 起不再写入，升级时清理。
+
+- **前缀归一化只有一处**：`PanelHandler._normalized_path()` 剥一次 `gateway.GATEWAY_PREFIX`（= `/app/com-naruto-fnos`，唯一来源 `src/naruto_fnos/gateway.py`）；`do_GET`/`do_POST`/`do_PUT` 与全部静态资源统一走它，因此根路径与带前缀路径都返回 200。
+- **无尾斜杠入口必须 301**：`GET/HEAD /app/com-naruto-fnos`（精确等于 `GATEWAY_PREFIX`、不带 `/`）→ `301 Location: /app/com-naruto-fnos/`。原因：`index.html` 的资源与接口用相对路径，无尾斜杠时浏览器解析到 `/app/assets/*` 而 404（2026-12-16 15:36 真机实测：入口 Not Found 根因）。只服务端一行，不重打前端；非 GET 不跳转，CSRF/认证语义不变。
+- **`base_path` 由服务端下发**：网关形态固定为 `/app/com-naruto-fnos`；前端用 `BASE = (cfg.base_path || "") + "/api"`，不得硬编码前缀，也不得假设 `base_path` 为空。
 - **带前缀不得放宽安全**：认证与 CSRF 按归一化后的方法与路径判定；带前缀的非 GET 缺 `X-Naruto-Request: 1` 仍 `403 missing_request_header`；unix 传输下的心跳仍 `403 heartbeat_local_only`；`local_only` 仍把 unix 传输判为非本机直连。
-- **自检门禁（对偶）**：`GET /` 与 `GET /app/com.naruto.fnos/` 均 200；`GET /api/config` 两种路径均 200 且 `base_path` 一致；带前缀的 `POST /api/auth/mode` 缺 CSRF 头 → 403。去掉前缀归一化必须变红（`tests/test_gateway_prefix.py` + `scripts/` 自检）。
+- **自检门禁（对偶）**：`GET /` 与 `GET /app/com-naruto-fnos/` 均 200；`GET /api/config` 两种路径均 200 且 `base_path` 一致；带前缀的 `POST /api/auth/mode` 缺 CSRF 头 → 403。去掉前缀归一化必须变红（`tests/test_gateway_prefix.py` + `scripts/` 自检）。
 - **socket 属组**：`0660 <运行用户>:www-data`；无法改组时自动退回 `0666` 并记日志。测试与验收同时接受 `0660` 与 `0666` 两种形态。
 
 ### GET /api/config
@@ -66,8 +74,8 @@
     "downgrade_requires": "auth"
   },
   "lan": { "enabled": false },
-  "base_path": "/app/com.naruto.fnos",
-  "version": "0.1.3"
+  "base_path": "/app/com-naruto-fnos",
+  "version": "0.1.4"
 }
 ```
 

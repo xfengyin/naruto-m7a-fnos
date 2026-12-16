@@ -87,6 +87,11 @@ class PanelContext:
     frames: FrameStore | None = None
     driver_status: str = "not_started"
     driver_reason: str | None = None
+    # 由 app.build_app 注入：驱动、一轮执行器、互斥锁、执行审计日志路径。
+    driver: Any = None
+    round_executor: Any = None
+    run_lock: Any = field(default_factory=threading.Lock)
+    run_audit_path: Path | None = None
     # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）
     transport_is_unix: bool = False
     web_dir: Path | None = None
@@ -535,7 +540,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send(204, b"")
             return
         if path == "/api/run":
-            self._error(409, config.E_BUSY, "任务执行器尚未接入")
+            self._handle_run()
+            return
+        if path == "/api/heartbeat":
+            self._handle_heartbeat()
             return
         self._error(404, "not_found", "接口不存在")
 
@@ -802,6 +810,119 @@ class PanelHandler(BaseHTTPRequestHandler):
         )
         self._send(200, current)
 
+    def _handle_heartbeat(self) -> None:
+        """cron 心跳：只允许本机直连；只采集一帧，绝不点击。"""
+        if not self._is_local_direct():
+            self._error(403, "heartbeat_local_only", "心跳只接受本机直连")
+            return
+        frames = self.ctx.frames
+        if frames is None:
+            self._send(200, {"driver_status": self.ctx.driver_status, "captured": False})
+            return
+        captured = False
+        try:
+            if self.ctx.driver is not None:
+                self.ctx.driver.capture()
+                captured = True
+        except Exception:  # noqa: BLE001 - 心跳失败只回状态，不重试
+            captured = False
+        status, reason = frames.status()
+        self._send(
+            200,
+            {
+                "driver_status": status,
+                "driver_reason": reason or self.ctx.driver_reason,
+                "captured": captured,
+            },
+        )
+
+    def _handle_run(self) -> None:
+        """执行一轮：单实例互斥（409 busy）+ 审计（谁、何时、结果），如实返回 blocked。"""
+        ctx = self.ctx
+        executor = ctx.round_executor
+        if executor is None:
+            self._append_run_audit("rejected", reason="executor_not_configured", clicks=0)
+            self._error(409, config.E_NOT_READY, "任务执行器未装配（驱动未就绪）")
+            return
+        if not ctx.run_lock.acquire(blocking=False):
+            self._append_run_audit("busy", reason="already_running", clicks=0)
+            self._error(409, config.E_BUSY, "已有一轮在执行，请稍后")
+            return
+        try:
+            frames = ctx.frames
+            frame = frames.latest() if frames is not None else None
+            if frame is None:
+                self._append_run_audit("blocked", reason="no_frame", clicks=0)
+                self._send(
+                    200,
+                    {
+                        "state": "blocked",
+                        "reason": "no_frame",
+                        "clicks": 0,
+                        "tasks": {},
+                        "message": "尚无可用画面，未执行；不会盲点",
+                    },
+                )
+                return
+            verdict, result = executor.run(
+                self._today(), content_rect=frame.frame_rect
+            )
+            tasks: dict[str, Any] = {}
+            state = verdict
+            reason: str | None = None
+            clicks = 0
+            if result is not None:
+                tasks = {record.task: record.as_dict() for record in result.tasks}
+                state = result.state
+                clicks = getattr(executor.flow, "clicks", 0)
+                for record in result.tasks:
+                    if record.status in ("blocked", "failed") and record.reason:
+                        reason = record.reason
+                        break
+            else:
+                reason = "layer_not_ready"
+            self._append_run_audit(state, reason=reason, clicks=clicks)
+            self._send(
+                200,
+                {
+                    "state": state,
+                    "reason": reason,
+                    "clicks": clicks,
+                    "tasks": tasks,
+                    "message": _run_message(state, reason),
+                },
+            )
+        finally:
+            ctx.run_lock.release()
+
+    def _today(self) -> str:
+        """本地日期（already_done 只认当天）。"""
+        from datetime import datetime
+
+        return datetime.now().astimezone().strftime("%Y-%m-%d")
+
+    def _append_run_audit(self, result: str, *, reason: str | None, clicks: int) -> None:
+        """写执行审计（0600，含来源 IP 与免密模式，绝不写账号/画面）。"""
+        path = self.ctx.run_audit_path
+        if path is None:
+            path = self.ctx.data_dir / "run-audit.log"
+        payload = {
+            "ts": now_iso(),
+            "ip": self._client_ip(),
+            "auth_mode": config.auth_mode(self.ctx.data_dir),
+            "action": "run_round",
+            "result": result,
+            "reason": reason,
+            "clicks": clicks,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
     def _handle_live(self) -> None:
         """整帧 PNG + 帧头；无帧时按真实原因返回 not_ready / capture_unusable。"""
         frames = self.ctx.frames
@@ -864,6 +985,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         payload = snapshot.as_dict()
         payload["expires_at"] = self._now_plus(snapshot.remaining_seconds)
         self._send(200, payload)
+
+
+def _run_message(state: str, reason: str | None) -> str:
+    """给面板的可读结论（不粉饰 blocked）。"""
+    if state == "blocked" and reason and "anchor_unverified" in reason:
+        return "锚点尚未在真机验证：本轮未执行任何点击（按设计）"
+    if state == "blocked":
+        return f"本轮被阻塞：{reason or '需人工处理'}"
+    if state == "failed":
+        return f"本轮失败：{reason or '见任务详情'}"
+    if state == "succeeded":
+        return "本轮完成"
+    return "本轮已执行"
 
 
 def _current_task(task_state: dict[str, Any]) -> str | None:

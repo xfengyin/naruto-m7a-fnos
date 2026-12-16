@@ -109,6 +109,7 @@ class TaskFlow:
     now: Callable[[], str] = lambda: datetime.now().astimezone().isoformat(timespec="seconds")
     per_task_seconds: int = PER_TASK_SECONDS
     round_seconds: int = ROUND_SECONDS
+    clicks: int = 0
 
     def load_state(self) -> dict[str, object]:
         """读状态文件；坏掉按空处理。"""
@@ -133,6 +134,7 @@ class TaskFlow:
         """执行一轮；失败/阻塞立即停止，不重试、不跳步。"""
         started_ts = self.clock()
         started_at = self.now()
+        self.clicks = 0
         # 先按固定顺序建好三条记录：中途停下时，后面的任务保持 pending 便于面板展示。
         records = [TaskRecord(task=task) for task in TASK_ORDER]
         round_state = ROUND_SUCCEEDED
@@ -217,6 +219,7 @@ class TaskFlow:
                 content_rect=content_rect,
                 audit_path=self.audit_path,
             )
+            self.clicks += 1
         del today  # 任务完成标记由 _persist 统一写
 
     def _persist(self, today: str, result: RoundResult) -> None:

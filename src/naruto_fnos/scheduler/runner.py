@@ -34,6 +34,7 @@ TOTAL_LIMIT_BYTES = 500 * 1024 * 1024
 PROTECTED_NAMES: frozenset[str] = frozenset(
     {
         "anchor-audit.log",
+        "run-audit.log",
         "task_state.json",
         "schedule_state.json",
         "completions.json",
@@ -47,7 +48,11 @@ PROTECTED_NAMES: frozenset[str] = frozenset(
 
 def is_protected(path: Path) -> bool:
     """审计日志、状态文件与 secret 永不参与清理。"""
-    return path.name in PROTECTED_NAMES or path.name.startswith("anchor-audit")
+    return (
+        path.name in PROTECTED_NAMES
+        or path.name.startswith("anchor-audit")
+        or path.name.startswith("run-audit")
+    )
 
 
 OUTCOME_SKIPPED_BUSY = "busy"
@@ -213,6 +218,7 @@ def run_once(
     *,
     now: datetime | None = None,
     clock: Callable[[], datetime] | None = None,
+    heartbeat_hook: Callable[[], str] | None = None,
 ) -> str:
     """执行一次调度 tick，返回结果枚举字符串。"""
     paths = Paths(data_dir or default_data_dir())
@@ -223,6 +229,13 @@ def run_once(
     )
     stamp = moment.isoformat(timespec="seconds")
     append_line(paths.heartbeat, f"{stamp} tick")
+    if heartbeat_hook is not None:
+        # 心跳只做「检查状态 + 必要时采一帧」这类轻量动作；失败记一行，不重试风暴。
+        try:
+            observed = heartbeat_hook()
+        except Exception as exc:  # noqa: BLE001 - 心跳异常不得影响调度主流程
+            observed = f"error:{type(exc).__name__}"
+        append_line(paths.run_log, f"{stamp} heartbeat hook={observed}")
 
     lock_fd = os.open(paths.lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -320,8 +333,10 @@ def run_once(
 
 def main() -> int:
     """cron 入口：退出码永远 0，异常不外抛（避免 cron 邮件风暴）。"""
+    from naruto_fnos.scheduler import heartbeat_client
+
     try:
-        run_once()
+        run_once(heartbeat_hook=lambda: heartbeat_client.ping())
     except Exception as exc:  # noqa: BLE001 - cron 入口必须吞掉异常，但记录原因
         paths = Paths(default_data_dir())
         append_line(paths.run_log, f"scheduler error: {type(exc).__name__}: {exc}")

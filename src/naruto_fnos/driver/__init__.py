@@ -6,8 +6,8 @@ from typing import Protocol, runtime_checkable
 
 from naruto_fnos.driver.chromium import (
     CaptureUnusable,
-    ChromiumDriver,
     CdpTransport,
+    ChromiumDriver,
     DriverNotReady,
     Launcher,
 )

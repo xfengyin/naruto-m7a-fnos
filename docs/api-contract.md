@@ -1,4 +1,4 @@
-# 面板接口契约 v1.1（2026-12-16 11:45 增补 `auth.mode`；11:15 首版定稿）
+# 面板接口契约 v1.2（2026-12-16 15:55 增补「入口前缀短横线形态」；11:45 增补 `auth.mode`；11:15 首版定稿）
 
 适用：`panel/` 前端与 `src/naruto_fnos/panel` 后端。前后端**都按本文件实现**；改字段必须先改本文件。
 与既有设计文档的关系：本文细化 `March7thAssistant-fnos-port-design.md` §2.12（端口）与 §5.8（面板接口），
@@ -16,10 +16,20 @@
 
 ## 1. 端口与入口（定稿）
 
+> **入口前缀形态（0.1.4 起）**：平台网关 `/app/` 路径对带点 appname 一律用**短横线**
+> （tgpa 实证 `com.tencent.tgpa.turborxnas` → `/app/com-tencent-tgpa-turborxnas`；cn.scnet.client
+> → `/app/cn-scnet-client`）。带点前缀（`/app/com.naruto.fnos`）不会被 trim_http_cgi 注册
+> （info.log：`has socket prefix [...] but it is not valid`），门户点开即网关 404 —— 0.1.3 事故。
+> 因此 `base_path` 恒为短横线 `/app/com-naruto-fnos`；**统一只认短横线、不保留点号兼容**
+> （架构裁定，不留双前缀攻击面），归一化只在 `_normalized_path` 一处。ui/config 的 `url` 带尾斜杠
+> （`/app/com-naruto-fnos/`，仿 tgpa），且精确无尾斜杠入口 301 补斜杠。安装方式为**卸载→重装**
+> （升级不保证 trim_sac 重写 sacentry 的 gateway 字段），装完等 CGI 全量重扫出现
+> `upstream register [/app/com-naruto-fnos]` 注册行才算入口通。
+
 | 决策 | 定稿 |
 | --- | --- |
 | 用户能否在面板改端口 | **能**（用户口径「面板设置里由用户修改」），前提是入口与端口解耦 |
-| 解耦方式 | `app/ui/config` 入口用 socket 网关（`gatewaySocket`+`gatewayPrefix=/app/com.naruto.fnos`），入口不再依赖端口 |
+| 解耦方式 | `app/ui/config` 入口用 socket 网关（`gatewaySocket`+`gatewayPrefix=/app/com-naruto-fnos`），入口不再依赖端口 |
 | 何时不可写 | 阶段 5 若 socket 网关实测不通、退回 `${port}` 入口（`entry_mode="port"`），则**面板端口只读**，改端口只在「应用中心 → 配置」 |
 | 谁决定 | 服务端以 `panel.port_editable` 下发；前端**只读该布尔值**决定显示输入框还是指引，不硬编码 |
 | 默认推荐端口 | `18765`（实测本机空闲、不在 `/etc/services`、不在保留清单） |
@@ -53,8 +63,8 @@
     "downgrade_requires": "auth"
   },
   "lan": { "enabled": false },
-  "base_path": "",
-  "version": "0.1.0"
+  "base_path": "/app/com-naruto-fnos",
+  "version": "0.1.4"
 }
 ```
 

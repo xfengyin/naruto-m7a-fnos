@@ -10,7 +10,8 @@
      initial_password.txt、auth.json、admin_confirm.txt、*.fpk、evidence/、测试数据目录；
   3. 面板 7 个发布资产齐全（panel/*.html + assets/*，dev/ 不进包）；
   4. manifest 定稿口径：不含 service_port、checkport=false、appname=com.naruto.fnos；
-  5. app/ui/config 使用 socket 网关（gatewayPrefix=/app/com.naruto.fnos），
+  5. app/ui/config 使用 socket 网关（gatewayPrefix=/app/com-naruto-fnos，平台短横线形态；
+     点号前缀 /app/com.naruto.fnos 会被网关跳过不注册——0.1.3 真机事故），
      且 control.accessPerm 是字符串（bool 会被 fnpack 拒——踩过）；
   6. app/VERSION 与传入版本一致。
 
@@ -29,7 +30,8 @@ import tarfile
 from pathlib import Path
 
 APPNAME = "com.naruto.fnos"
-GATEWAY_PREFIX = f"/app/{APPNAME}"
+# 平台网关合法形态（带点 appname → 前缀用短横线）；点号形态必须红（见 check_gateway_prefix.py）。
+GATEWAY_PREFIX = "/app/com-naruto-fnos"
 
 REQUIRED_TOP = (
     "manifest",
@@ -194,6 +196,10 @@ def check(
                     if node.get("gatewayPrefix") != GATEWAY_PREFIX:
                         problems.append(
                             f"ui/config gatewayPrefix 应为 {GATEWAY_PREFIX}，实际 {node.get('gatewayPrefix')}"
+                        )
+                    if node.get("url") != f"{GATEWAY_PREFIX}/":
+                        problems.append(
+                            f"ui/config url 应为 {GATEWAY_PREFIX}/（带尾斜杠，仿 tgpa），实际 {node.get('url')!r}"
                         )
                     if not node.get("gatewaySocket"):
                         problems.append("ui/config 缺 gatewaySocket（socket 入口模式必需）")

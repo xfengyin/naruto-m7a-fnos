@@ -157,8 +157,7 @@ def test_csrf_ignores_read_only_methods(method: str) -> None:
 
 def test_csrf_requires_request_header_on_writes() -> None:
     assert (
-        guards.csrf_error("POST", headers={}, running_port=18765)
-        == guards.E_MISSING_REQUEST_HEADER
+        guards.csrf_error("POST", headers={}, running_port=18765) == guards.E_MISSING_REQUEST_HEADER
     )
     assert (
         guards.csrf_error("POST", headers={guards.REQUEST_HEADER: "1"}, running_port=18765) is None

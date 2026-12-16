@@ -23,8 +23,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config
-from naruto_fnos.panel import admin, auth, guards
 from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE
+from naruto_fnos.panel import admin, auth, guards
 from naruto_fnos.panel.qr import (
     STATE_PENDING_SCAN,
     STATE_WAITING_SCAN,

@@ -66,19 +66,22 @@ def get(port: int, path: str) -> tuple[int, dict[str, str], bytes]:
 
 @pytest.fixture()
 def make_app(tmp_path: Path) -> Iterator[Any]:
-    apps: list[app_module.AppContext] = []
+    """返回一个装配工厂（每次调用用独立子目录，避免端口/文件互相影响）。"""
+    counter = {"n": 0}
 
     def factory(
         *, driver_factory: Any = None, target: str = "https://start.qq.com/"
     ) -> app_module.AppContext:
-        built = app_module.build_app(
-            tmp_path / "data", tmp_path / "dest", driver_factory=driver_factory, target=target
+        counter["n"] += 1
+        suffix = counter["n"]
+        return app_module.build_app(
+            tmp_path / f"data{suffix}",
+            tmp_path / f"dest{suffix}",
+            driver_factory=driver_factory,
+            target=target,
         )
-        apps.append(built)
-        return built
 
     yield factory
-    del apps
 
 
 def test_driver_factory_failure_keeps_panel_reachable(make_app: Any) -> None:

@@ -100,8 +100,16 @@ def build_app(
     )
     app.flow = flow
     app.executor = RoundExecutor(session=app.session, flow=flow)
+    # 任务开始时更新面板运行态（running + current_task），结束后清空。
+    flow.progress = lambda task: _on_progress(panel, task)
     _attach(panel, app)
     return app
+
+
+def _on_progress(panel: PanelContext, task: str | None) -> None:
+    """把「当前执行到哪个任务」写进面板运行态（接口读它显示 running）。"""
+    with panel.run_state_lock:
+        panel.run_state["current_task"] = task
 
 
 def _attach(panel: PanelContext, app: AppContext) -> None:

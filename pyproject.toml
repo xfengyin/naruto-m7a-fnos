@@ -55,3 +55,9 @@ warn_unused_ignores = true
 warn_return_any = true
 strict_equality = true
 explicit_package_bases = true
+
+# scripts/ 是开发工具目录，不是包：scripts/panel_rules.py 被同目录脚本 import，
+# mypy 按「顶层模块」解析不到，这里显式声明（脚本本身仍受 ruff 与负控约束）。
+[[tool.mypy.overrides]]
+module = ["panel_rules"]
+ignore_missing_imports = true

@@ -168,20 +168,25 @@ jobs:
           python-version: "3.12"
 
       - name: Run gate negative controls
-        # 这一整套都是负控：故意写坏的输入必须被检出。终态要求 GATE-NC: OK 且 fail=0。
-        # 暂不加 --strict（它要求 PENDING=0）；PENDING 清零后改用 --strict，
-        # 届时阶段 5 与发版也必须带 --strict。
+        # 这一整套都是负控：故意写坏的输入必须被检出。
+        # 2026-12-16 起切 --strict：实测 pass=23 gap=0 pending=0 fail=0 才切的，
+        # strict 额外要求 GAP/PENDING 为 0，防止「功能被删又悄悄变回 PENDING」。
         run: |
-          python scripts/gate_negative_controls.py | tee /tmp/gate-nc.txt
+          python scripts/gate_negative_controls.py --strict | tee /tmp/gate-nc.txt
           grep -q "GATE-NC: OK" /tmp/gate-nc.txt || {
             echo "::error::负控脚本没有给出 OK 结论（红或脚本本身退化）"; exit 1; }
-          # 防止「脚本退化成什么都不检查」：pass 数不得低于当前基线 11
+          # 防止「脚本退化成什么都不检查」：pass 数不得低于当前基线 23
           pass_count=$(sed -n 's/.*pass=\([0-9]\+\).*/\1/p' /tmp/gate-nc.txt | tail -1)
-          echo "pass=$pass_count（基线 11）"
-          [ "${pass_count:-0}" -ge 11 ] || {
-            echo "::error::可运行的负控项少于基线 11，检查可能被削弱"; exit 1; }
+          echo "pass=$pass_count（基线 23）"
+          [ "${pass_count:-0}" -ge 23 ] || {
+            echo "::error::可运行的负控项少于基线 23，检查可能被削弱"; exit 1; }
           grep -q "fail=0" /tmp/gate-nc.txt || {
             echo "::error::负控存在失败项"; exit 1; }
+
+      - name: Check CI summary wiring
+        # 断言除 summary 外的每个 job 都被 summary 的 needs 与判定覆盖，
+        # 防止「新加 job 忘了接线」造成它红了也挡不住合并（测试工程师提的假绿点）。
+        run: python scripts/check_ci_summary.py
 
       - name: Port unit tests (node)
         # 前端端口校验单测随面板资产一起进仓；面板尚未合入 main 时如实跳过并打印原因。

@@ -92,13 +92,11 @@ def test_low_hit_rate_is_rejected(tmp_path: Path) -> None:
 
 
 def test_drift_beyond_two_pixels_is_rejected(tmp_path: Path) -> None:
-    # 每次冷启动漂移 3px：整体仍在 ROI 内，但跨冷启动偏差超限
+    """整段会话统一平移不算漂移；只有**跨冷启动**不一致才算。"""
     session, candidates = make_session(tmp_path, drift=(3, 0))
-    assert run_cli(session, candidates) == 1
-    content_rect, frames = backfill.load_session(session)
-    measurements = backfill.measure(content_rect, frames, backfill.load_candidates(candidates))
-    assert measurements["mail_entry"].accepted is False
-    assert measurements["mail_entry"].max_deviation_px == 0  # 同一会话内一致
+    rect, frames = backfill.load_session(session)
+    same = backfill.measure(rect, frames, backfill.load_candidates(candidates))
+    assert same["mail_entry"].max_deviation_px == 0, "同一会话内统一平移，不应判为漂移"
 
     # 真正跨冷启动的漂移：把 3 次冷启动分别平移 0/1/3 px
     session2 = tmp_path / "session2"
@@ -209,7 +207,10 @@ def test_bad_candidates_are_rejected(tmp_path: Path) -> None:
 
 
 def test_tool_has_no_env_switch_to_skip_validation() -> None:
+    """源码（去掉文档字符串）里不得有任何环境变量/开关可跳过校验。"""
     source = Path(backfill.__file__).read_text(encoding="utf-8")
-    assert "environ" not in source, "回填工具不得读环境变量"
-    assert "NARUTO_" not in source, "不得存在 NARUTO_* 跳过校验的开关"
-    assert "getenv" not in source
+    code = source.split('"""', 2)[-1]
+    assert "environ" not in code, "回填工具不得读环境变量"
+    assert "getenv" not in code
+    assert "NARUTO_" not in code, "不得存在 NARUTO_* 跳过校验的开关"
+    assert "MIN_HIT_RATE = 0.8" in code, "判据常量必须是写死的默认值"

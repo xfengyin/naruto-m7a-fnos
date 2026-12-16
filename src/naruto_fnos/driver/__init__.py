@@ -1,20 +1,36 @@
-"""设备驱动层（占位）。
-
-职责：把「截图」和「点击」抽成一层，上层任务只依赖本层抽象，
-从而在 START 网页版（无头 Chromium/CDP）与将来可能的 ADB 方案之间切换。
-
-契约沿用团队已定的四个动作：launch / capture_frame / click / observe。
-具体实现（CDP、窗口截图）在后续任务中补齐。
-"""
+"""驱动层：浏览器启动参数白名单、整帧采集、点击抽象。"""
 
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+from naruto_fnos.driver.chromium import (
+    CaptureUnusable,
+    ChromiumDriver,
+    CdpTransport,
+    DriverNotReady,
+    Launcher,
+)
+from naruto_fnos.driver.flags import (
+    FORBIDDEN_SUBSTRINGS,
+    VERIFIED_FLAGS,
+    ForbiddenFlagError,
+    assert_no_bypass,
+    build_flags,
+)
+from naruto_fnos.driver.frame import (
+    STATUS_CAPTURE_UNUSABLE,
+    STATUS_NO_FRAME,
+    STATUS_NOT_READY,
+    STATUS_OK,
+    Frame,
+    FrameStore,
+)
+
 
 @runtime_checkable
 class DeviceDriver(Protocol):
-    """设备驱动契约。"""
+    """设备驱动契约：四个动作固定，不随实现变化。"""
 
     def launch(self, target: str) -> None:
         """启动或切换到目标画面。"""
@@ -29,4 +45,22 @@ class DeviceDriver(Protocol):
         """观察当前界面状态（锚点/OCR 结果的摘要）。"""
 
 
-__all__ = ["DeviceDriver"]
+__all__ = [
+    "FORBIDDEN_SUBSTRINGS",
+    "STATUS_CAPTURE_UNUSABLE",
+    "STATUS_NO_FRAME",
+    "STATUS_NOT_READY",
+    "STATUS_OK",
+    "VERIFIED_FLAGS",
+    "CdpTransport",
+    "CaptureUnusable",
+    "ChromiumDriver",
+    "DeviceDriver",
+    "DriverNotReady",
+    "ForbiddenFlagError",
+    "Frame",
+    "FrameStore",
+    "Launcher",
+    "assert_no_bypass",
+    "build_flags",
+]

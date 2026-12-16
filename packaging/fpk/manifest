@@ -1,21 +1,20 @@
-# FPK 清单（占位）
+# FPK 清单（由 fnpack 读取）
 #
-# 由 fnpack 读取；下面字段名沿用 feiniu FPK manifest 约定。
-# TODO(阶段 2/外壳任务)：按最终设计补全，并在架构师定稿端口方案后确定 service_port。
+# 端口口径（docs/api-contract.md 1 节 + 设计文档 2.12）：端口由用户自选，
+# 权威存储是数据目录 settings.json；manifest 不写 service_port，checkport=false，
+# 端口可用性由应用自检并明确报错（不静默换端口）。
+# 应用入口见 app/ui/config：首选 socket 网关（与端口解耦），回退 ${port}。
 appname               = com.naruto.fnos
 version               = 0.1.0
 display_name          = 火影日常小助手
-desc                  = 《火影忍者》手游日常领取小助手（云游戏 + 无头浏览器），只做邮箱、活跃宝箱、月签到/一乐拉面三类纯领取任务。非官方第三方工具，请使用测试账号并自担风险。
+desc                  = 《火影忍者》手游日常领取小助手（START 网页版 + 无头浏览器），只做邮箱、活跃宝箱、月签到/一乐拉面三类纯领取任务。非官方第三方工具，请使用测试账号并自担风险。面板默认只监听 127.0.0.1，首次启动生成一次性初始密码；面板端口可自选（默认推荐 18765，可避开常见软件端口）。
 source                = thirdparty
-platform              = x86_64
+platform              = x86
 maintainer            = community build
 distributor           = community build
 os_min_version        = 1.2.0
 desktop_uidir         = ui
 desktop_applaunchname = com.naruto.fnos.Application
-# 入口端口：待架构师核实 FNOS 应用中心 / FN Connect 反代能否跟随运行时可配置端口后定稿。
-# 面板实际监听端口来自数据目录配置（src/naruto_fnos/config.py），此值只是平台声明占位。
-service_port          = 18765
-checkport             = true
+checkport             = false
 ctl_stop              = true
-changelog             = 首个版本。
+changelog             = 0.1.0：阶段 3 骨架首个可安装包（面板服务端 + 调度器 + 生命周期回调 + 端口配置层）；不含游戏业务任务。

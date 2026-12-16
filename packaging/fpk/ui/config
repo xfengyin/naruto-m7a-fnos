@@ -1,0 +1,17 @@
+{
+    ".url": {
+        "com.naruto.fnos.Application": {
+            "title": "火影日常小助手",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "http",
+            "url": "/app/com.naruto.fnos",
+            "gatewayPrefix": "/app/com.naruto.fnos",
+            "gatewaySocket": "panel.sock",
+            "allUsers": false,
+            "control": {
+                "accessPerm": true
+            }
+        }
+    }
+}

@@ -59,6 +59,25 @@ CI（GitHub Actions）跑 Lint、Test（3.11 / 3.12）、Panel Static Check，
 
 FPK 打包用 `fnpack`，需要在 fnOS 环境执行，不在 CI 里做；详见 `packaging/README.md`。
 
+## 面板认证（默认免密）
+
+面板认证由数据目录 `settings.json` 的 `auth.mode` 控制，出厂默认 **`off`**：
+
+| `auth.mode` | 行为 |
+| --- | --- |
+| `off`（默认） | 打开面板即可操作，不要求密码 |
+| `local_only` | 只对「回环直连且未经反代」的请求免密；经 FNOS 应用入口（含 FN Connect）进来的请求仍要密码 |
+| `always` | 一律要求密码（首次启动会展示一次性初始密码） |
+
+> **免密风险（务必知悉）**：默认 `off` 时，**任何能打开该入口的人都能操作本应用** ——
+> 包括触发一轮任务、修改端口、查看实时画面与截图。面板入口可通过 FNOS 应用中心
+> （含 FN Connect）在远程打开；如果这台 NAS 还有别人能用，请把 `auth.mode` 改成
+> `always`（或至少 `local_only`）。
+
+认证代码路径不会因为免密被删除：`auth.json` 与 `initial_password.txt` 始终以
+**0600** 落盘并在安装/升级/启动时收紧权限；面板自检页会显示当前认证模式与上述风险提示，
+启动日志也会写一行 `warn:` 级同样的提示。
+
 ## 风险声明
 
 本项目是**非官方**第三方工具。腾讯《START 软件许可及服务协议》与游戏用户协议

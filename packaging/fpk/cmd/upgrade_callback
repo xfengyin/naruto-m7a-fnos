@@ -1,6 +1,17 @@
 #!/bin/bash
-# 升级回调（占位）。
-#
-# previous_install.version != 当前版本 时：upgraded_from=旧版本、installed_at 还原旧值、
-# 写 upgraded_at、清 previous_install；版本相同按「卸载后重装」处理，不写升级字段。
-exit 0
+# 升级回调：状态机（沿用 spike 已验证的顺序无关逻辑）。
+set -u
+DATA="${TRIM_PKGVAR:-/vol1/@appdata/com.naruto.fnos}"
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/com.naruto.fnos}"
+PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
+export PYTHONPATH="$APPDEST/app"
+export NARUTO_DATA_DIR="$DATA"
+export NARUTO_APP_DEST="$APPDEST"
+umask 077
+"$PYTHON" -m naruto_fnos.shell.lifecycle upgrade
+status=$?
+"$PYTHON" -m naruto_fnos.shell.port_sync >> "$DATA/logs/port-sync.log" 2>&1 || true
+if [ "$(id -u)" = "0" ] && id naruto >/dev/null 2>&1; then
+    chown -R naruto:naruto "$DATA" 2>/dev/null || true
+fi
+exit $status

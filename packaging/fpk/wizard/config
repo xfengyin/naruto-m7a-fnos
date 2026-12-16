@@ -1,0 +1,25 @@
+[
+  {
+    "stepTitle": "面板端口",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "面板端口可自选，默认推荐 18765（已避开常见软件端口）。保存后需要重启应用生效；若端口被占用，应用会在日志与面板里明确报错，不会自动改端口。"
+      },
+      {
+        "type": "input",
+        "key": "port",
+        "title": "面板端口",
+        "initValue": "18765",
+        "required": true
+      },
+      {
+        "type": "input",
+        "key": "entry_mode",
+        "title": "入口模式（socket/port，一般不用改）",
+        "initValue": "socket",
+        "required": false
+      }
+    ]
+  }
+]

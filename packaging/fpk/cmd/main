@@ -1,26 +1,166 @@
 #!/bin/bash
-# 生命周期入口（占位）。
+# FNOS 生命周期入口：start / stop / status。
 #
-# 最终实现要包含：面板进程守护、应用用户 crontab 调度安装/清理、
-# 初始密码与 auth.json 权限收紧为 0600。
-# 参考实现见本次 spike 的测试 FPK（spike-fpk/），这里只是占位骨架。
+# 只管理自己的 pidfile 进程与自己那条 cron 标记行；不碰别的应用。
+# 面板端口不写死：由 $DATA/settings.json（应用中心配置）决定，面板自己解析。
+set -u
 
-DATA="${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+APPNAME="com.naruto.fnos"
+DATA="${TRIM_PKGVAR:-/vol1/@appdata/$APPNAME}"
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/$APPNAME}"
+PYTHON="${NARUTO_PYTHON:-/usr/bin/python3}"
+APP="$APPDEST/app"
+LOG_DIR="$DATA/logs"
+RUN_DIR="$DATA/run"
+PANEL_PID="$RUN_DIR/panel.pid"
+LOG_FILE="$LOG_DIR/main.log"
+CRON_MARK="naruto-scheduler"
 
-case "$1" in
-  start)
-    echo "start: 面板启动逻辑待实现（DATA=$DATA）" >&2
-    exit 0
-    ;;
-  stop)
-    echo "stop: 面板停止逻辑待实现" >&2
-    exit 0
-    ;;
-  status)
-    exit 3
-    ;;
-  *)
-    echo "Unknown command: $1" >&2
-    exit 1
-    ;;
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PYTHONPATH="$APP"
+export NARUTO_DATA_DIR="$DATA"
+export NARUTO_APP_DEST="$APPDEST"
+
+umask 077
+mkdir -p "$LOG_DIR" "$RUN_DIR" 2>/dev/null || true
+
+log_msg() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S%z')" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+read_pid() {
+    [ -r "$PANEL_PID" ] || return 1
+    head -n 1 "$PANEL_PID" 2>/dev/null | tr -cd '0-9'
+}
+
+pid_alive() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    [ -r "/proc/$pid/stat" ] || return 1
+    local state
+    state="$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)"
+    [ -n "$state" ] && [ "$state" != "Z" ]
+}
+
+pid_is_panel() {
+    local pid="$1"
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF "naruto_fnos.panel"
+}
+
+running() {
+    local pid
+    pid="$(read_pid)" || return 1
+    pid_alive "$pid" && pid_is_panel "$pid"
+}
+
+install_cron() {
+    command -v crontab >/dev/null 2>&1 || { log_msg "cron: crontab not found"; return 0; }
+    local line tmp
+    line="* * * * * PYTHONPATH=$APP NARUTO_DATA_DIR=$DATA $PYTHON -m naruto_fnos.scheduler >> $LOG_DIR/scheduler-cron.log 2>&1 # $CRON_MARK"
+    tmp="$(mktemp "$RUN_DIR/cron.XXXXXX" 2>/dev/null)" || { log_msg "cron: mktemp failed"; return 0; }
+    ( crontab -l 2>/dev/null | grep -vF "$CRON_MARK" ) > "$tmp" 2>/dev/null || true
+    printf '%s\n' "$line" >> "$tmp"
+    if crontab "$tmp" >/dev/null 2>&1; then
+        log_msg "cron: installed marker=$CRON_MARK"
+    else
+        log_msg "cron: install failed"
+    fi
+    rm -f "$tmp"
+}
+
+remove_cron() {
+    command -v crontab >/dev/null 2>&1 || return 0
+    local tmp
+    tmp="$(mktemp "$RUN_DIR/cron.XXXXXX" 2>/dev/null)" || return 0
+    ( crontab -l 2>/dev/null | grep -vF "$CRON_MARK" ) > "$tmp" 2>/dev/null || true
+    if [ -s "$tmp" ]; then
+        crontab "$tmp" >/dev/null 2>&1 || true
+        log_msg "cron: removed marker=$CRON_MARK (other entries kept)"
+    else
+        crontab -r >/dev/null 2>&1 || true
+        log_msg "cron: removed marker=$CRON_MARK (crontab now empty)"
+    fi
+    rm -f "$tmp"
+}
+
+start_process() {
+    if running; then
+        log_msg "start: already running pid=$(read_pid)"
+        install_cron
+        return 0
+    fi
+    if [ ! -d "$APP/naruto_fnos" ]; then
+        log_msg "start: app package missing at $APP"
+        return 1
+    fi
+    if [ ! -x "$PYTHON" ]; then
+        log_msg "start: python missing at $PYTHON"
+        return 1
+    fi
+    log_msg "start: launching naruto_fnos.panel"
+    nohup "$PYTHON" -m naruto_fnos.panel >> "$LOG_DIR/panel.log" 2>&1 < /dev/null &
+    local pid=$!
+    printf '%s' "$pid" > "$PANEL_PID"
+    local i=0
+    while [ "$i" -lt 20 ]; do
+        if ! pid_alive "$pid"; then
+            rm -f "$PANEL_PID"
+            log_msg "start: panel exited early pid=$pid (see panel.log)"
+            return 1
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    log_msg "start: panel pid=$pid"
+    install_cron
+    return 0
+}
+
+stop_process() {
+    remove_cron
+    local pid
+    if ! pid="$(read_pid)" || ! pid_alive "$pid"; then
+        rm -f "$PANEL_PID"
+        log_msg "stop: not running"
+        return 0
+    fi
+    if ! pid_is_panel "$pid"; then
+        log_msg "stop: pid=$pid is not our panel; refusing to kill"
+        rm -f "$PANEL_PID"
+        return 0
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    local i=0
+    while pid_alive "$pid" && [ "$i" -lt 20 ]; do
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if pid_alive "$pid"; then
+        kill -KILL "$pid" 2>/dev/null || true
+        sleep 0.3
+    fi
+    rm -f "$PANEL_PID"
+    log_msg "stop: pid=$pid stopped"
+    return 0
+}
+
+case "${1:-}" in
+    start)
+        start_process
+        exit $?
+        ;;
+    stop)
+        stop_process
+        exit $?
+        ;;
+    status)
+        if running; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    *)
+        exit 1
+        ;;
 esac

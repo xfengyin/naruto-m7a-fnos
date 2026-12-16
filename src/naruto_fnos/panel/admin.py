@@ -25,6 +25,7 @@ MAX_FAILURES = 5
 LOCK_SECONDS = 60
 
 E_CONFIRM_REQUIRED = "admin_confirm_required"
+E_CONFIRM_INVALID = "confirm_code_invalid"
 E_CONFIRM_LOCKED = "admin_confirm_locked"
 
 

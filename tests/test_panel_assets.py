@@ -146,16 +146,19 @@ def test_api_uses_base_path_from_config() -> None:
 
 
 def test_qr_refresh_is_not_triggered_by_client_timer() -> None:
-    """契约：未扫码过期由服务端定时器换码；前端定时器不得发换码请求。
+    """契约：未扫码过期由服务端定时器换码；前端不得在定时器/轮询里发换码请求。
 
     否则多标签页/定时器会把用户正在确认的码换掉（scan_pending 的语义就是防这个）。
+    0.1.5 简化后 refreshQr 只允许出现在「获取二维码」按钮的 requestQr 里。
     """
     app = _read(APP_JS)
-    start = app.index("function updateCountdown(")
-    end = app.index("async function pollQr(")
+    start = app.index("async function requestQr(")
+    end = app.index("async function handleQrError(")
     body = app[start:end]
-    assert "requestRefresh(" not in body, (
-        "updateCountdown 里不得调用 requestRefresh（换码由服务端定时器负责）"
+    assert "api.refreshQr" in body, "获取二维码按钮应通过 requestQr 调用 refreshQr"
+    rest = app[:start] + app[end:]
+    assert "refreshQr" not in rest, (
+        "refreshQr 只能在 requestQr（按钮）里调用，定时器/轮询不得发换码请求"
     )
 
 
@@ -201,3 +204,25 @@ def test_qr_image_uses_api_with_not_ready_placeholder() -> None:
     api_js = _read(API_JS)
     assert "qrImage" in api_js and '"/qr/image"' in api_js, "二维码出图应走 GET /api/qr/image"
     assert "not_ready" in app, "409 not_ready 时应显示占位而不是报错"
+
+
+def test_qr_area_simplified_to_show_or_hint() -> None:
+    """QR 区按参考仓机制退化：有图即显示、无图即提示（0.1.5 简化）。
+
+    对偶：把「换一张 / 立即失效」按钮、倒计时徽标或状态徽标加回来必红。
+    """
+    app = _read(APP_JS)
+    index = _read(INDEX)
+    # 简化后必须存在的：获取二维码按钮 + 无图提示 + not_ready 占位文案
+    assert 'id="btn-qr-get"' in index, "应保留「获取二维码」按钮"
+    assert "btn-qr-get" in app and 'addEventListener("click", requestQr)' in app, (
+        "获取二维码按钮应绑定 requestQr"
+    )
+    assert "登录服务未装配（阶段 5），暂无法出码" in app, (
+        "not_ready 占位应如实说明未装配，不误导为操作失败"
+    )
+    # 简化后必须不存在：换一张/立即失效按钮、倒计时徽标、状态徽标及其逻辑
+    for gone in ("btn-qr-refresh", "btn-qr-release", "qr-countdown", "qr-badge"):
+        assert f'id="{gone}"' not in index, f"QR 区已简化，不应再出现 {gone}"
+    for gone in ("requestRefresh", "updateCountdown", "QR_STATES"):
+        assert gone not in app, f"QR 区已简化，不应再出现 {gone} 逻辑"

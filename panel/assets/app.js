@@ -94,14 +94,6 @@ const TASK_STATES = {
 
 const TASK_TITLES = { mail: "邮箱", chest: "活跃宝箱", sign: "月签到 / 一乐拉面", ramen: "一乐拉面" };
 
-const QR_STATES = {
-  pending_scan: { text: "等待扫码", tone: "run" },
-  waiting_scan: { text: "已扫描待确认", tone: "run" },
-  expired: { text: "已失效", tone: "warn" },
-  consumed: { text: "已被使用", tone: "ok" },
-  invalidated: { text: "已作废", tone: "idle" },
-};
-
 const AUTH_MODES = {
   off: {
     label: "免密（默认）",
@@ -219,7 +211,6 @@ const state = {
   liveObjectUrl: null,
   qrObjectUrl: null,
   qrImageKey: null,
-  qrInFlight: false,
   qrRequested: false,
 };
 
@@ -480,8 +471,6 @@ function startLiveTimer() {
 
 function renderQr(q) {
   state.qr = q;
-  const meta = QR_STATES[q.state] || { text: "未获取", tone: "idle" };
-  setBadge($("qr-badge"), meta.text, meta.tone);
 
   const img = $("qr-img");
   const veil = $("qr-veil");
@@ -493,14 +482,7 @@ function renderQr(q) {
   } else {
     img.hidden = true;
     veil.hidden = false;
-    veil.textContent =
-      q.state === "expired"
-        ? "二维码已失效，正在自动换码…"
-        : q.state === "consumed"
-          ? "这枚码已被使用"
-          : q.state === "invalidated"
-            ? "二维码已作废"
-            : "点「获取二维码」开始";
+    veil.textContent = "暂无二维码，点「获取二维码」获取";
   }
 
   $("qr-note").textContent =
@@ -509,8 +491,6 @@ function renderQr(q) {
       : q.state === "pending_scan"
         ? "未扫码前到期由服务端自动换码；扫码后在手机上确认即可。"
         : "码约 2 分钟失效；过期换码由服务端负责，这里只展示。";
-
-  updateCountdown();
 }
 
 /**
@@ -537,37 +517,13 @@ async function loadQrImage(q) {
     img.hidden = true;
     veil.hidden = false;
     if (err instanceof ApiError && err.code === "not_ready") {
-      veil.textContent = "二维码尚未就绪，等换码完成后自动出现";
+      veil.textContent = "登录服务未装配（阶段 5），暂无法出码";
     } else if (err instanceof ApiError && err.code === "unauthorized") {
       veil.textContent = "需要登录后才能查看二维码";
     } else {
-      veil.textContent = "二维码已失效，等待新码";
+      veil.textContent = "二维码已失效，请重新获取";
     }
   }
-}
-
-function updateCountdown() {
-  const q = state.qr;
-  if (!q) return;
-  const left = secondsLeft(q.expires_at);
-  const el = $("qr-countdown");
-
-  if (q.state === "waiting_scan") {
-    el.textContent = left !== null && left > 0 ? `等待确认 · 码剩 ${fmtRemain(left)}` : "等待手机确认";
-    el.classList.remove("expiring");
-  } else if (q.state === "pending_scan") {
-    el.textContent = left === null ? "—" : left > 0 ? fmtRemain(left) : "等待换码…";
-    el.classList.toggle("expiring", left !== null && left <= 20);
-  } else if (q.state === "expired" || q.state === "consumed" || q.state === "invalidated") {
-    el.textContent = "已失效";
-    el.classList.add("expiring");
-  } else {
-    el.textContent = "—";
-    el.classList.remove("expiring");
-  }
-
-  // 注意：这里**不发**换码请求。契约规定未扫码过期由服务端定时器自动换码，
-  // 前端只展示；多标签页同时换码会互相作废（服务端另有 5 秒节流）。
 }
 
 async function pollQr() {
@@ -603,18 +559,6 @@ async function requestQr() {
   }
 }
 
-async function requestRefresh() {
-  if (state.qrInFlight) return;
-  state.qrInFlight = true;
-  try {
-    renderQr(await api.refreshQr());
-  } catch (err) {
-    await handleQrError(err);
-  } finally {
-    state.qrInFlight = false;
-  }
-}
-
 async function handleQrError(err) {
   if (err instanceof ApiError && err.code === "unauthorized") return;
   if (err instanceof ApiError && err.code === "scan_pending") {
@@ -626,10 +570,6 @@ async function handleQrError(err) {
   }
   if (err instanceof ApiError && err.code === "refresh_rate_limited") {
     toast("换码太频繁，请等几秒再试。", "bad");
-    return;
-  }
-  if (err instanceof ApiError && err.code === "qr_consumed") {
-    renderQr({ state: "consumed" });
     return;
   }
   renderQr({ state: "invalidated" });
@@ -658,10 +598,8 @@ function releaseQr({ silent = false } = {}) {
   const veil = $("qr-veil");
   if (veil) {
     veil.hidden = false;
-    veil.textContent = "点「获取二维码」开始";
+    veil.textContent = "暂无二维码，点「获取二维码」获取";
   }
-  const cd = $("qr-countdown");
-  if (cd) cd.textContent = "—";
   if (!silent) toast("二维码已作废");
 }
 
@@ -1017,8 +955,6 @@ function bindEvents() {
   $("btn-game-live").addEventListener("click", () => showView("live"));
 
   $("btn-qr-get").addEventListener("click", requestQr);
-  $("btn-qr-refresh").addEventListener("click", requestRefresh);
-  $("btn-qr-release").addEventListener("click", () => releaseQr());
 
   $("btn-log-reload").addEventListener("click", loadLogs);
 
@@ -1129,8 +1065,6 @@ async function boot() {
   setInterval(() => {
     if (state.view === "overview" && !document.hidden) loadSession();
   }, 3000);
-  // 倒计时独立 1 秒一跳，和二维码轮询解耦
-  setInterval(updateCountdown, 1000);
 
   // 首屏拿一次自检：免密风险文案与后端同源，顺便刷新版本号
   try {

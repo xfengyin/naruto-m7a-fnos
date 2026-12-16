@@ -22,7 +22,7 @@ from naruto_fnos.driver.frame import STATUS_NOT_READY, FrameStore
 from naruto_fnos.panel.server import PanelContext, build_context
 from naruto_fnos.scheduler.executor import RoundExecutor
 from naruto_fnos.session.layers import SessionManager
-from naruto_fnos.task.anchors import AnchorRegistry
+from naruto_fnos.task.anchors import AnchorRegistry, ClickTarget
 from naruto_fnos.task.flow import TaskFlow
 
 DRIVER_OK = "ok"
@@ -87,7 +87,7 @@ def build_app(
                 app.driver_status = STATUS_NOT_READY
                 app.driver_reason = f"launch_failed: {type(exc).__name__}: {exc}"
 
-    clicker = app.driver if app.driver is not None else _NoDriver()
+    clicker: ClickTarget = app.driver if app.driver is not None else _NoDriver()
     flow = TaskFlow(
         driver=clicker,
         registry=app.registry,

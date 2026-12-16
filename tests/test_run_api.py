@@ -113,7 +113,7 @@ def test_run_is_409_when_already_running(
             release.wait(timeout=5)
             raise AssertionError("本轮只用于占住锁")
 
-    built.panel.round_executor = SlowExecutor()  # type: ignore[assignment]
+    built.panel.round_executor = SlowExecutor()
     first: list[int] = []
 
     def first_call() -> None:

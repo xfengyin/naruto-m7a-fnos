@@ -811,9 +811,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if frame is None:
             status, reason = frames.status()
             code = (
-                STATUS_CAPTURE_UNUSABLE
-                if status == STATUS_CAPTURE_UNUSABLE
-                else config.E_NOT_READY
+                STATUS_CAPTURE_UNUSABLE if status == STATUS_CAPTURE_UNUSABLE else config.E_NOT_READY
             )
             detail = reason or self.ctx.driver_reason or "尚无可用帧"
             self._error(409, code, f"暂无实时画面：{detail}")

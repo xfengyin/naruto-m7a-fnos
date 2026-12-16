@@ -143,9 +143,7 @@ def test_local_only_returns_401_for_empty_forwarded_header(
     status, _body, _headers = call(server, "GET", "/api/config")
     assert status == 200, "没有反代头时本机直连应免密"
 
-    status, body, _headers = call(
-        server, "GET", "/api/config", headers={"X-Forwarded-For": ""}
-    )
+    status, body, _headers = call(server, "GET", "/api/config", headers={"X-Forwarded-For": ""})
     assert status == 401, "空值反代头不得当成直连"
     assert body["error"]["code"] == "unauthorized"
 

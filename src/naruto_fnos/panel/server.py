@@ -14,15 +14,18 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import socketserver
+import stat
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-from naruto_fnos import config
+from naruto_fnos import config, gateway
 from naruto_fnos.driver.frame import STATUS_CAPTURE_UNUSABLE, FrameStore
 from naruto_fnos.panel import admin, auth, guards
 from naruto_fnos.panel.qr import (
@@ -211,14 +214,35 @@ def tail_log_lines(ctx: PanelContext, limit: int) -> list[dict[str, str]]:
 
 
 class PanelServer(ThreadingHTTPServer):
-    """带上下文的 HTTP 服务。"""
+    """带上下文的 HTTP 服务（TCP，仅回环）。"""
 
     daemon_threads = True
     allow_reuse_address = True
+    transport_is_unix = False
 
     def __init__(self, address: tuple[str, int], ctx: PanelContext) -> None:
         self.ctx = ctx
         super().__init__(address, PanelHandler)
+
+
+class UnixPanelServer(PanelServer):
+    """同一套接口走 unix socket（FNOS 应用入口网关转发）。
+
+    `transport_is_unix = True`：这类请求**一律视为非本机直连**，不享受免密/免确认码。
+    """
+
+    address_family = socket.AF_UNIX
+    transport_is_unix = True
+
+    def __init__(self, path: str, ctx: PanelContext) -> None:
+        self.ctx = ctx
+        # unix 地址在运行时就是 str；类型标注按 TCP 的 tuple 写，这里显式 cast。
+        address = cast(Any, path)
+        ThreadingHTTPServer.__init__(self, address, PanelHandler)
+
+    def server_bind(self) -> None:
+        """unix 地址是 str，不能走 HTTPServer 的 host/port 解包。"""
+        socketserver.TCPServer.server_bind(self)
 
 
 class PanelHandler(BaseHTTPRequestHandler):
@@ -288,7 +312,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             headers=self._headers_lower(),
             host_header=self.headers.get("Host"),
             running_port=self.ctx.running_port or panel.port,
-            transport_is_unix=self.ctx.transport_is_unix,
+            transport_is_unix=bool(getattr(self.server, "transport_is_unix", False)),
         )
 
     def _authorized(self) -> bool:
@@ -1168,6 +1192,33 @@ def serve_in_thread(
     return server, thread
 
 
+def build_unix_server(ctx: PanelContext, app_dest: Path | None = None) -> UnixPanelServer:
+    """在 `$APPDEST/panel.sock` 上建 unix socket 服务；清陈旧 socket、设 0660。"""
+    dest = Path(app_dest) if app_dest is not None else ctx.app_dest
+    path = gateway.prepare_socket_path(dest)
+    try:
+        server = UnixPanelServer(str(path), ctx)
+    except OSError as exc:
+        raise config.PortError(
+            config.E_PORT_BIND_PERM, f"无法创建网关 socket {path}：{exc}"
+        ) from exc
+    try:
+        os.chmod(path, gateway.SOCKET_MODE)
+    except OSError:
+        pass
+    return server
+
+
+def serve_unix_in_thread(
+    ctx: PanelContext, app_dest: Path | None = None
+) -> tuple[UnixPanelServer, threading.Thread]:
+    """测试/生产共用：后台起 unix socket 服务。"""
+    server = build_unix_server(ctx, app_dest)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
 def main() -> int:
     """面板进程入口：日志必打实际绑定地址、端口来源与配置路径。"""
     ctx = build_context()
@@ -1193,10 +1244,31 @@ def main() -> int:
         f"version={ctx.version} port_source={panel.port_source}",
         flush=True,
     )
+    unix_server: UnixPanelServer | None = None
+    unix_path = gateway.socket_path(ctx.app_dest)
+    try:
+        unix_server, _unix_thread = serve_unix_in_thread(ctx)
+        append_event(
+            ctx, f"gateway socket listening path={unix_path} mode={oct(gateway.SOCKET_MODE)}"
+        )
+    except (config.PortError, gateway.GatewayPathError) as exc:
+        # 网关 socket 建不起来：面板本身仍要能通过 TCP 使用，日志如实记。
+        append_event(ctx, f"warn: gateway socket unavailable: {type(exc).__name__}: {exc}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if unix_server is not None:
+            unix_server.server_close()
+            try:
+                file_mode = unix_path.lstat().st_mode
+            except OSError:
+                file_mode = 0
+            if stat.S_ISSOCK(file_mode):
+                try:
+                    unix_path.unlink()
+                except OSError:
+                    pass
     return 0

@@ -134,7 +134,8 @@ def csrf_error(
     """非 GET/HEAD 请求的 CSRF 校验；返回错误码或 None（通过）。"""
     if method.upper() in ("GET", "HEAD", "OPTIONS"):
         return None
-    if headers.get(REQUEST_HEADER, "").strip() != "1":
+    lowered = {str(key).lower(): value for key, value in headers.items()}
+    if lowered.get(REQUEST_HEADER, "").strip() != "1":
         return E_MISSING_REQUEST_HEADER
     origin = lowered.get("origin")
     if origin:

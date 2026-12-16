@@ -166,3 +166,25 @@ PENDING NC-A1 / NC-Q1 / NC-PT1 / NC-M1 / NC-L1 / NC-SEC1（见下表）
 
 维护约定：新增任何「必须永远为真」的约束时，同时提一条负控写进本文 §3.1；
 没有负控的门禁视为不可信，评审时按未完成处理。
+
+## 基线演进与 `--strict`
+
+| 时间 | 状态 | 说明 |
+|---|---|---|
+| 2026-12-16 12:0x | `pass=11 fail=0`（非 strict） | 起点，NC-P4 因 main 的 `RESERVED_PORTS` 缺 3 个端口而红 |
+| 2026-12-16 12:1x | `pass=23 gap=0 pending=0 fail=0` | #6 合入后 pending 清零、空值反代头缺陷修复；**切 `--strict`** |
+| 2026-12-16 12:4x | `pass=25 gap=0 pending=0 todo=0 fail=0` | #11 落地 `click_anchor()` 后 `NC-ANCHOR` 从 TODO 转为真检查；新增 `NC-FLAGS`。CI 基线门槛同步提到 **25** |
+
+切换 `--strict` 的判据（不要放宽）：`pending=0 && todo=0 && fail=0`。`--strict` 要求 `GAP/PENDING`
+也为 0，用来防止「功能被删掉后又悄悄退回 PENDING」造成假绿。
+
+`NC-ANCHOR` 的两处口径修正（2026-12-16，管家在接入时发现）：
+1. 它原先按**假设接口** `click_anchor(dict, click=..., log_sink=...)` 编写，与真实
+   `click_anchor(registry, anchor_id, driver, *, content_rect, audit_path)` 不符，会抛
+   `TypeError`。已改为真实 API，三段（负例/正控/反例）判据不变；
+2. 正控必须走唯一合法路径 `set_prep()` → `mark_verified(stage="stage5", evidence=...)`——
+   阶段 2/3 直接 `register(verified=True)` 是被禁止的，不要为了跑通去改 `verified`。
+
+`NC-FLAGS` 的扫描口径修正：改为 **AST 扫描字符串常量并跳过 docstring**。原先按行子串扫描，
+把 `driver/flags.py` 模块文档里那句「不得使用 --disable-blink-features=AutomationControlled」
+误判成违规——那是**防御性说明**，不是使用。

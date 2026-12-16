@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import http.client
 import importlib
@@ -37,6 +38,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from panel_rules import (  # noqa: E402  单一来源：正则只在 scripts/panel_rules.py 维护
+    SECRET_PATTERNS,
+    looks_like_binary_blob,
+    scan_tree,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_CHECKER = ROOT / "scripts" / "check_panel_static.py"
@@ -67,24 +76,6 @@ AUTH_ENDPOINTS_GET = (
     "/api/status",
 )
 AUTH_ENDPOINTS_WRITE = (("POST", "/api/run"), ("PUT", "/api/config/panel"))
-
-# 端口字面量：分档避免误报（setInterval 的 3000、颜色 #f08a80、min="1024" 都不是端点）
-PORT_DANGEROUS = re.compile(
-    r"(?<![\d.])(8090|18765|18766|8080|8081|8088|8888|9090|32400|5000|5666|5667|6099)(?![\d.])"
-)
-PORT_ASSIGN = re.compile(r"(?i)\bport\b\s*[:=]\s*['\"]?(?<![\d.])(\d{4,5})(?![\d.])")
-PORT_HOST_PORT = re.compile(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\s*:\s*(\d{2,5})(?![\d.])")
-SECRET_PATTERNS = (
-    (re.compile(r"naruto_session\s*=\s*[A-Za-z0-9._-]{8,}", re.I), "会话 cookie 实值"),
-    (re.compile(r"authorization\s*:\s*bearer\s+[A-Za-z0-9._-]{8,}", re.I), "Bearer token 实值"),
-    (re.compile(r"naruto-[0-9a-f]{16}", re.I), "疑似初始密码实值"),
-    (re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"), "私钥"),
-    (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.I), "疑似 token/密钥长串"),
-)
-from panel_rules import looks_like_binary_blob  # noqa: E402  共享豁免规则
-
-SCAN_EXCLUDED_DIRS = {"dev", "node_modules", "vendor", ".git"}
-SCAN_SUFFIXES = {".html", ".htm", ".js", ".mjs", ".css", ".svg", ".json"}
 
 # 提交物里绝不允许出现的文件名（按路径片段匹配）
 FORBIDDEN_PATH_PARTS = (
@@ -461,43 +452,20 @@ process.exit(bad === 0 ? 0 : 1);
 
 # ---------------------------------------------------------------- 4. 敏感物扫描
 def scan_panel_assets(root: Path) -> list[str]:
-    findings: list[str] = []
+    """发布资产扫描：规则来自 scripts/panel_rules.py（单一来源）。"""
     if not root.is_dir():
-        return findings
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SCAN_SUFFIXES:
-            continue
-        if set(path.relative_to(root).parts[:-1]) & SCAN_EXCLUDED_DIRS:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            findings.append(f"{path}: 读取失败 {type(exc).__name__}")
-            continue
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            stripped = line.lstrip()
-            if stripped.startswith(("#", "//", "*", "/*")):
-                continue
-            if path.suffix.lower() != ".css":
-                for match in PORT_DANGEROUS.finditer(line):
-                    findings.append(f"{path}:{lineno}: 端口字面量 {match.group(0)}")
-                for pattern, label in ((PORT_ASSIGN, "端口赋值"), (PORT_HOST_PORT, "主机:端口")):
-                    for match in pattern.finditer(line):
-                        findings.append(f"{path}:{lineno}: {label}写死 {match.group(1)}")
-            for pattern, label in SECRET_PATTERNS:
-                if pattern.search(line):
-                    findings.append(f"{path}:{lineno}: 疑似{label}")
-    return findings
+        return []
+    return scan_tree(root)
 
 
 def scan_dirty_sample(root: Path) -> list[str]:
-    """扫描一个故意植入违规的目录，用来证明扫描器不是空转。"""
+    """扫描一个故意植入违规的目录，证明扫描器不是空转。"""
     planted = root / "planted"
     planted.mkdir(parents=True, exist_ok=True)
     (planted / "bad.js").write_text(
         'const PORT = 8090;\nconst ck = "naruto_session=0123456789abcdef";\n', encoding="utf-8"
     )
-    return scan_panel_assets(planted)
+    return scan_tree(planted)
 
 
 def check_hygiene(report: Report) -> None:
@@ -925,6 +893,204 @@ def check_pending_features(report: Report) -> None:
 
 
 # ---------------------------------------------------------------- 汇总
+# ==== 12. 驱动层 flags 白名单：自动化绕过参数一律判失败 ====
+FORBIDDEN_FLAGS = (
+    "--disable-blink-features=AutomationControlled",
+    "AutomationControlled",
+    "--disable-web-security",
+    "--allow-running-insecure-content",
+    "patchright",
+    "puppeteer-extra-plugin-stealth",
+    "playwright-extra-plugin-stealth",
+    "navigator.webdriver",
+)
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    """收集所有 docstring 常量节点的 id（模块/类/函数的第一条字符串表达式）。"""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        body = getattr(node, "body", None)
+        if not body:
+            continue
+        first = body[0]
+        if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+            if isinstance(first.value.value, str):
+                found.add(id(first.value))
+    return found
+
+
+def scan_forbidden_flags(root: Path) -> list[str]:
+    """扫描源码里是否**真的使用**了自动化绕过参数；命中即问题。
+
+    只查字符串常量，且跳过 docstring：`driver/flags.py` 的模块文档里必须能写明
+    「不得使用 --disable-blink-features=AutomationControlled」，那是**防御性的说明**，
+    不是使用。按行做子串扫描会把这段文档误判成违规（实测踩过）。
+    """
+    findings: list[str] = []
+    if not root.is_dir():
+        return findings
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(text)
+        except (OSError, SyntaxError):
+            continue
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if id(node) in docstrings:
+                continue
+            for flag in FORBIDDEN_FLAGS:
+                if flag in node.value:
+                    findings.append(f"{path}:{node.lineno}: 出现绕过参数 {flag}")
+    return findings
+
+
+def check_driver_flags(report: Report) -> None:
+    """NC-FLAGS：源码不得出现自动化绕过参数；植入必报、干净必放行。"""
+    tmp = Path(tempfile.mkdtemp(prefix="nc-flags-"))
+    try:
+        dirty = tmp / "dirty"
+        dirty.mkdir()
+        (dirty / "driver.py").write_text(
+            'FLAGS = ["--headless=new", "--disable-blink-features=AutomationControlled"]\n',
+            encoding="utf-8",
+        )
+        clean = tmp / "clean"
+        clean.mkdir()
+        (clean / "driver.py").write_text(
+            'FLAGS = ["--headless=new", "--window-size=1280,720", "--disable-gpu"]\n',
+            encoding="utf-8",
+        )
+        ok, detail = triple(
+            lambda: expect(
+                bool(scan_forbidden_flags(dirty)), "扫描器对 AutomationControlled 无反应"
+            ),
+            lambda: expect(
+                not scan_forbidden_flags(clean),
+                f"扫描器误报：{scan_forbidden_flags(clean)[:2]}",
+            ),
+            lambda: expect(
+                not scan_forbidden_flags(ROOT / "src"),
+                f"源码里有绕过参数：{scan_forbidden_flags(ROOT / 'src')[:3]}",
+            ),
+        )
+        report.add("NC-FLAGS", "驱动层不得出现自动化绕过参数", "PASS" if ok else "FAIL", detail)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ==== 13. 锚点点击红线：verified != true 不得点击 ====
+def find_anchor_module() -> Any | None:
+    """发现锚点/点击入口模块；尚未实现返回 None。"""
+    for name in ("naruto_fnos.task.anchors", "naruto_fnos.task.anchor", "naruto_fnos.task"):
+        try:
+            module = importlib.import_module(name)
+        except Exception:
+            continue
+        if hasattr(module, "click_anchor"):
+            return module
+    return None
+
+
+def check_anchor_redline(report: Report) -> None:
+    """NC-ANCHOR：未验证锚点必须拒绝并落审计日志；verified=true 才放行。
+
+    对真实 API 编写（`click_anchor(registry, anchor_id, driver, *, content_rect,
+    audit_path)`），不是假设接口。三段缺一不可：
+      负例 —— 未验证 → 拒绝 + 零次点击 + 审计日志含 anchor id 与 anchor_unverified；
+      正控 —— 走唯一合法路径 `set_prep()` → `mark_verified(stage="stage5", evidence=...)`
+              后必须能点，证明「拒绝」不是因为我们调错了参数；
+      反例 —— 只看 state 不看 verified 的坏实现必须被断言识别（否则红线可能是空转）。
+    """
+    module = find_anchor_module()
+    if module is None:
+        report.add(
+            "NC-ANCHOR",
+            "未验证锚点点击必须被拒 + 审计日志（待实现）",
+            "TODO",
+            "阶段 3 待后端落地 click_anchor()；落地后本项自动生效",
+        )
+        return
+
+    anchor_id = "mail_entry"
+    unverified_error = getattr(module, "UnverifiedAnchor", RuntimeError)
+    anchor_error = getattr(module, "AnchorError", ValueError)
+
+    class CountingDriver:
+        """最小点击目标：只数点击次数，不真的点。"""
+
+        def __init__(self) -> None:
+            self.clicks: list[tuple[int, int]] = []
+
+        def click(self, x: int, y: int) -> None:
+            self.clicks.append((x, y))
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="nc-anchor-"))
+    rect = (0, 0, 1280, 520)
+
+    def real() -> None:
+        registry = module.AnchorRegistry.default()
+        driver = CountingDriver()
+        audit = tmp_root / "audit.jsonl"
+
+        # 负例：未验证锚点
+        try:
+            module.click_anchor(registry, anchor_id, driver, content_rect=rect, audit_path=audit)
+        except unverified_error:
+            pass
+        else:
+            raise AssertionError("未验证锚点竟然被允许点击")
+        expect(not driver.clicks, "未验证锚点仍然触发了点击")
+        logged = audit.read_text(encoding="utf-8") if audit.exists() else ""
+        expect(anchor_id in logged, "审计日志里没有 anchor id")
+        expect("anchor_unverified" in logged, "审计日志里没有 reason=anchor_unverified")
+
+        # 正控：唯一合法路径（阶段 5 采集回填）
+        registry.set_prep(anchor_id, (0.1, 0.2, 0.05, 0.05))
+        registry.mark_verified(anchor_id, evidence="nc/evidence.json", stage="stage5")
+        module.click_anchor(registry, anchor_id, driver, content_rect=rect, audit_path=audit)
+        expect(len(driver.clicks) == 1, f"已验证锚点应能点一次，实际 {len(driver.clicks)} 次")
+
+        # 边界：非 stage5 不得置 verified；notice_close 不得入库
+        try:
+            registry.mark_verified("chest_entry", evidence="x", stage="stage3")
+        except anchor_error:
+            pass
+        else:
+            raise AssertionError("非 stage5 也能把锚点置 verified")
+        try:
+            registry.register(module.Anchor("notice_close"))
+        except anchor_error:
+            pass
+        else:
+            raise AssertionError("notice_close 竟然进了注册表")
+
+    def broken() -> None:
+        """只看 state 不看 verified 的坏实现 —— 断言必须能识别它。"""
+        registry = module.AnchorRegistry.default()
+        driver = CountingDriver()
+        anchor = registry.get(anchor_id)
+        if anchor.state in ("unset", "prep"):
+            driver.click(0, 0)  # 坏实现：状态像候选就点
+        expect(not driver.clicks, "只看 state 的坏实现放行了未验证锚点，断言应识别出来")
+
+    ok, detail = dual(real, broken)
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    report.add(
+        "NC-ANCHOR",
+        "未验证锚点必须拒绝 + 审计日志 + 验证后才可点",
+        "PASS" if ok else "FAIL",
+        detail,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="门禁负控（对偶检查）")
     parser.add_argument(
@@ -947,6 +1113,8 @@ def main(argv: list[str] | None = None) -> int:
         ("日志脱敏", check_log_redaction),
         ("提交物扫描", check_repo_hygiene),
         ("待实现功能探测", check_pending_features),
+        ("驱动 flags 白名单", check_driver_flags),
+        ("锚点点击红线", check_anchor_redline),
     )
     for _name, _check in checks:
         try:
@@ -968,7 +1136,11 @@ def main(argv: list[str] | None = None) -> int:
     fail = report.count("FAIL")
     gap = report.count("GAP")
     pending = report.count("PENDING")
-    print(f"== summary: pass={report.count('PASS')} gap={gap} pending={pending} fail={fail} ==")
+    todo = report.count("TODO")
+    print(
+        f"== summary: pass={report.count('PASS')} gap={gap} "
+        f"pending={pending} todo={todo} fail={fail} =="
+    )
     if fail:
         print("GATE-NC: FAILED（有检查为假绿或真实现不满足契约）")
         return 1

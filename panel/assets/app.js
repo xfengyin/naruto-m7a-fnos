@@ -124,7 +124,8 @@ const AUTH_WARNING =
 const ADMIN_ERRORS = {
   admin_confirm_required: "这个操作需要一次性管理确认码。",
   confirm_code_invalid: "确认码不正确，请重试。",
-  confirm_code_locked: "确认码错误次数过多，已锁定 60 秒。",
+  admin_confirm_locked: "确认码错误次数过多，已锁定 60 秒，请稍后再试。",
+  confirm_code_locked: "确认码错误次数过多，已锁定 60 秒，请稍后再试。",
   missing_request_header: "请求缺少防伪头（页面可能过旧），请刷新面板后重试。",
   origin_rejected: "请求来源不被允许，请从面板页面操作。",
 };
@@ -171,6 +172,8 @@ function askAdminConfirm(reason, errorHint = "") {
 async function runAdminAction(reason, fn) {
   const needCode = (err) =>
     err instanceof ApiError && ["admin_confirm_required", "confirm_code_invalid"].includes(err.code);
+  const locked = (err) =>
+    err instanceof ApiError && ["admin_confirm_locked", "confirm_code_locked"].includes(err.code);
 
   // 先不带码试一次：本机直连后端会直接放行，用户不必先去翻文件
   try {
@@ -187,15 +190,18 @@ async function runAdminAction(reason, fn) {
     try {
       return await fn(code);
     } catch (err) {
+      if (locked(err)) {
+        toast(ADMIN_ERRORS[err.code] || "确认码错误次数过多，已锁定，请稍后再试。", "bad");
+        return null; // 锁定期间重试没有意义
+      }
       if (needCode(err)) {
         hint = ADMIN_ERRORS[err.code] || "确认码不正确，请重试。";
         continue;
       }
-      throw err; // 锁定、来源被拒、认证失效等直接上抛
+      throw err; // 来源被拒、认证失效等直接上抛
     }
   }
-  const locked = new ApiError("确认码多次不正确，已停止本次操作。", { code: "confirm_code_invalid" });
-  throw locked;
+  throw new ApiError("确认码多次不正确，已停止本次操作。", { code: "confirm_code_invalid" });
 }
 
 /* ---------------- 全局状态 ---------------- */
@@ -403,7 +409,11 @@ async function runNow() {
       loadSession();
     }, 800);
   } catch (err) {
-    if (err instanceof ApiError && err.code === "busy") toast("已有一轮在执行中。", "bad");
+    // busy 的 message 由后端给（可能是"已有一轮在执行"，也可能是"执行器尚未接入"），
+    // 直接用后端原文，避免误导用户以为是自己操作重复了
+    if (err instanceof ApiError && err.code === "busy") {
+      toast(err.message || "已有一轮在执行中。", "bad");
+    }
     else if (err instanceof ApiError && err.code === "layer_blocked")
       toast("有层处于人工处理状态，先处理后才能执行。", "bad");
     else if (err instanceof ApiError && err.code === "unauthorized") return;

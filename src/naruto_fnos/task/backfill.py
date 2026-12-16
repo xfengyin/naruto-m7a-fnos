@@ -219,8 +219,8 @@ def measure(
         cold_starts = sorted({cold for cold, _ in observed})
 
         per_cold: dict[int, list[tuple[int, int]]] = {}
-        for cold, center in observed:
-            per_cold.setdefault(cold, []).append(center)
+        for cold, point in observed:
+            per_cold.setdefault(cold, []).append(point)
         means = {
             cold: (
                 sum(x for x, _ in centers) // len(centers),

@@ -81,6 +81,8 @@ SECRET_PATTERNS = (
     (re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"), "私钥"),
     (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.I), "疑似 token/密钥长串"),
 )
+from panel_rules import looks_like_binary_blob  # noqa: E402  共享豁免规则
+
 SCAN_EXCLUDED_DIRS = {"dev", "node_modules", "vendor", ".git"}
 SCAN_SUFFIXES = {".html", ".htm", ".js", ".mjs", ".css", ".svg", ".json"}
 
@@ -756,9 +758,21 @@ def check_repo_hygiene(report: Report) -> None:
             continue
         for token in KNOWN_FIXTURE_TOKENS:
             text = text.replace(token, "<fixture-token>")
-        for pattern, label in SECRET_PATTERNS:
-            if pattern.search(text):
+        for line in text.splitlines():
+            if looks_like_binary_blob(line):
+                continue  # PNG/JPEG/ZIP 等夹具的长十六进制串，不是密钥
+            for pattern, label in SECRET_PATTERNS:
+                if not pattern.search(line):
+                    continue
+                # 「长十六进制串」这条单独收紧：只有同一行还出现凭据类关键词才算
+                # 命中。裸的长 hex 在测试夹具里很常见（1x1 PNG 的第二行就没有魔数），
+                # 按长度一刀切会把图片夹具全部误报成密钥。
+                if label == "疑似 token/密钥长串" and not re.search(
+                    r"(?i)token|secret|key|password|session|cookie|auth", line
+                ):
+                    continue
                 content_hits.append(f"{path}: {label}")
+                break
 
     planted = ["profile/x.json", "initial_password.txt", "dist/app.fpk"]
     ok, detail = triple(

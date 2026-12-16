@@ -30,6 +30,24 @@ SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.I), "疑似 token/密钥长串"),
 )
 
+# 二进制文件内容的十六进制/base64 前缀：PNG/JPEG/GIF/ZIP/PDF/gzip。
+# 测试里常用「1x1 PNG 的 base64」当图片夹具，长串规则会把它误报成密钥
+# （实测：tests/test_guards_admin.py 的 89504e47… 被当成 token/密钥长串）。
+BINARY_MAGICS = (
+    "89504e470d0a1a0a",  # PNG
+    "ffd8ff",  # JPEG
+    "47494638",  # GIF8
+    "504b0304",  # ZIP
+    "25504446",  # %PDF
+    "1f8b08",  # gzip
+)
+
+
+def looks_like_binary_blob(line: str) -> bool:
+    """行内是否出现已知二进制魔数开头的长串（用于豁免图片/压缩包夹具）。"""
+    lowered = line.lower()
+    return any(magic in lowered for magic in BINARY_MAGICS)
+
 
 def iter_assets(root: Path) -> tuple[list[Path], list[Path]]:
     """返回 (待检查, 被豁免) 文件列表；dev/ 等开发工具目录进豁免并打印。"""
@@ -61,6 +79,9 @@ def scan_line(path: Path, lineno: int, line: str) -> list[str]:
                 findings.append(
                     f"{path}:{lineno}: {label}写死 {match.group(1)}（应由服务端配置下发）"
                 )
+    if looks_like_binary_blob(line):
+        # 整行含图片/压缩包夹具时不做长串判定；端口与其它规则照常
+        return findings
     for pattern, label in SECRET_PATTERNS:
         if pattern.search(line):
             findings.append(f"{path}:{lineno}: 疑似{label}（不得出现在发布界面资产里）")

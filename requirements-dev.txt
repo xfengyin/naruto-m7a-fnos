@@ -1,4 +1,8 @@
 # 开发与 CI 依赖。版本钉死：门禁判据必须可复现（同 Protocol-algorithm 的做法）。
 pytest==9.1.1
+pytest-cov==7.1.0
 ruff==0.17.0
 mypy==1.9.0
+# 安全门禁：bandit 扫源码，pip-audit 审依赖（含传递依赖）。
+bandit==1.7.8
+pip-audit==2.10.1

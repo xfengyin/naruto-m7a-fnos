@@ -113,9 +113,7 @@ def test_drift_beyond_two_pixels_is_rejected(tmp_path: Path) -> None:
                     "path": rel,
                     "sha256": backfill.sha256_file(path),
                     "cold_start": cold,
-                    "detections": {
-                        "mail_entry": [CENTER[0] + shift - 10, CENTER[1] - 10, 20, 20]
-                    },
+                    "detections": {"mail_entry": [CENTER[0] + shift - 10, CENTER[1] - 10, 20, 20]},
                 }
             )
     (session2 / "session.json").write_text(

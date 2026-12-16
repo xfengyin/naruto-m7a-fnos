@@ -62,9 +62,7 @@ def get(server: PanelServer, path: str, headers: dict[str, str] | None = None) -
         (config.AUTH_MODE_ALWAYS, "192.168.31.9", None, True),
     ],
 )
-def test_auth_required_matrix(
-    mode: str, ip: str, forwarded: str | None, expected: bool
-) -> None:
+def test_auth_required_matrix(mode: str, ip: str, forwarded: str | None, expected: bool) -> None:
     assert auth_required(mode, ip, forwarded) is expected
 
 
@@ -122,9 +120,16 @@ def test_config_reports_auth_mode(panel: tuple[PanelContext, PanelServer]) -> No
     assert status == 200
     assert body["panel"]["auth_mode"] == config.AUTH_MODE_OFF
 
+    # 切到 always 后没有会话就应当 401，而不是还能读到配置
     config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_ALWAYS)
+    status, _body = get(server, "/api/config")
+    assert status == 401
+
+    # local_only 下回环直连仍可读到配置，并如实回报当前模式
+    config.set_auth_mode(ctx.data_dir, config.AUTH_MODE_LOCAL_ONLY)
     status, body = get(server, "/api/config")
-    assert body["panel"]["auth_mode"] == config.AUTH_MODE_ALWAYS
+    assert status == 200
+    assert body["panel"]["auth_mode"] == config.AUTH_MODE_LOCAL_ONLY
 
 
 def test_selfcheck_exposes_auth_warning_when_off(panel: tuple[PanelContext, PanelServer]) -> None:
@@ -138,6 +143,12 @@ def test_selfcheck_exposes_auth_warning_when_off(panel: tuple[PanelContext, Pane
 
 def test_manifest_declares_no_service_port() -> None:
     """端口可自选：manifest 不得写死 service_port，且 checkport 必须为 false。"""
-    text = MANIFEST.read_text(encoding="utf-8")
-    assert "service_port" not in text
-    assert "checkport             = false" in text
+    keys: dict[str, str] = {}
+    for line in MANIFEST.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        keys[key.strip()] = value.strip()
+    assert "service_port" not in keys, "端口可自选时 manifest 不能声明固定 service_port"
+    assert keys.get("checkport") == "false", "端口可用性由应用自检，平台不预检"

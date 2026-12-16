@@ -87,64 +87,47 @@ def login(ctx: PanelContext, server: PanelServer) -> str:
 # ---------------- 本机直连判定 ----------------
 
 
+
+def local_direct(
+    *,
+    client_ip: str = "127.0.0.1",
+    headers: dict[str, str] | None = None,
+    host_header: str | None = "127.0.0.1:18765",
+    running_port: int | None = 18765,
+    transport_is_unix: bool = False,
+) -> bool:
+    """带默认值的测试包装，避免 `**dict` 展开触发 mypy 的 arg-type 报错。"""
+    return guards.is_local_direct(
+        client_ip=client_ip,
+        headers=headers or {},
+        host_header=host_header,
+        running_port=running_port,
+        transport_is_unix=transport_is_unix,
+    )
+
+
 def test_is_local_direct_requires_loopback_host_and_port() -> None:
-    base = {
-        "client_ip": "127.0.0.1",
-        "headers": {},
-        "host_header": "127.0.0.1:18765",
-        "running_port": 18765,
-    }
-    assert guards.is_local_direct(**base) is True
-    assert guards.is_local_direct(**{**base, "host_header": "localhost:18765"}) is True
-    assert guards.is_local_direct(**{**base, "host_header": "127.0.0.1:18766"}) is False
-    assert guards.is_local_direct(**{**base, "host_header": "192.168.31.101:18765"}) is False
-    assert guards.is_local_direct(**{**base, "host_header": None}) is False
+    assert local_direct() is True
+    assert local_direct(host_header="localhost:18765") is True
+    assert local_direct(host_header="127.0.0.1:18766") is False
+    assert local_direct(host_header="192.168.31.101:18765") is False
+    assert local_direct(host_header=None) is False
 
 
 def test_is_local_direct_rejects_proxy_headers_and_unix() -> None:
-    base = {
-        "client_ip": "127.0.0.1",
-        "headers": {},
-        "host_header": "127.0.0.1:18765",
-        "running_port": 18765,
-    }
     for header in ("x-forwarded-for", "x-real-ip", "forwarded", "via", "x-forwarded-proto"):
-        assert guards.is_local_direct(**{**base, "headers": {header: "203.0.113.7"}}) is False
-    assert guards.is_local_direct(**{**base, "transport_is_unix": True}) is False
+        assert local_direct(headers={header: "203.0.113.7"}) is False
+    assert local_direct(transport_is_unix=True) is False
 
 
 def test_is_local_direct_normalizes_mapped_ipv6() -> None:
     assert guards.normalize_ip("::ffff:127.0.0.1") == "127.0.0.1"
-    assert (
-        guards.is_local_direct(
-            client_ip="::ffff:127.0.0.1",
-            headers={},
-            host_header="127.0.0.1:18765",
-            running_port=18765,
-        )
-        is True
-    )
+    assert local_direct(client_ip="::ffff:127.0.0.1") is True
 
 
 def test_is_local_direct_rejects_bad_origin() -> None:
-    assert (
-        guards.is_local_direct(
-            client_ip="127.0.0.1",
-            headers={"origin": "https://evil.example"},
-            host_header="127.0.0.1:18765",
-            running_port=18765,
-        )
-        is False
-    )
-    assert (
-        guards.is_local_direct(
-            client_ip="127.0.0.1",
-            headers={"origin": "http://127.0.0.1:18765"},
-            host_header="127.0.0.1:18765",
-            running_port=18765,
-        )
-        is True
-    )
+    assert local_direct(headers={"origin": "https://evil.example"}) is False
+    assert local_direct(headers={"origin": "http://127.0.0.1:18765"}) is True
 
 
 # ---------------- CSRF ----------------

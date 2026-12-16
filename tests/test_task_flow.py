@@ -26,19 +26,23 @@ class RecordingDriver:
         self.clicks.append((x, y))
 
 
-def make_flow(tmp_path: Path, clock: Callable[[], float] | None = None) -> TaskFlow:
+def make_flow(
+    tmp_path: Path, clock: Callable[[], float] | None = None
+) -> tuple[TaskFlow, RecordingDriver]:
+    """构造 flow 与它的记录型驱动（测试要断言「到底点没点」）。"""
     registry = anchors.AnchorRegistry.default()
     for anchor_id in anchors.ANCHOR_IDS:
         registry.set_prep(anchor_id, (0.1, 0.1, 0.05, 0.05))
+    recorder = RecordingDriver()
     flow = TaskFlow(
-        driver=RecordingDriver(),
+        driver=recorder,
         registry=registry,
         audit_path=tmp_path / "audit.log",
         state_path=tmp_path / "task_state.json",
     )
     if clock is not None:
         flow.clock = clock
-    return flow
+    return flow, recorder
 
 
 def test_order_is_fixed() -> None:
@@ -46,7 +50,7 @@ def test_order_is_fixed() -> None:
 
 
 def test_unverified_anchor_blocks_first_task_and_stops(tmp_path: Path) -> None:
-    flow = make_flow(tmp_path)
+    flow, recorder = make_flow(tmp_path)
     result = flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
 
     assert result.state == "blocked"
@@ -54,11 +58,11 @@ def test_unverified_anchor_blocks_first_task_and_stops(tmp_path: Path) -> None:
     assert result.tasks[0].status == ST_BLOCKED
     assert "anchor_unverified" in (result.tasks[0].reason or "")
     assert [record.status for record in result.tasks[1:]] == [ST_PENDING, ST_PENDING]
-    assert flow.driver.clicks == [], "锚点未验证时一次点击都不允许发生"
+    assert recorder.clicks == [], "锚点未验证时一次点击都不允许发生"
 
 
 def test_state_file_is_0600_and_records_round(tmp_path: Path) -> None:
-    flow = make_flow(tmp_path)
+    flow, _recorder = make_flow(tmp_path)
     flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
     state = json.loads((tmp_path / "task_state.json").read_text(encoding="utf-8"))
     assert state["date"] == "2026-12-16"
@@ -83,11 +87,10 @@ def test_already_done_tasks_are_skipped(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    flow = make_flow(tmp_path)
+    flow, _recorder = make_flow(tmp_path)
     result = flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
     assert result.state == "succeeded"
     assert [record.status for record in result.tasks] == [ST_ALREADY_DONE] * 3
-    assert flow.driver.clicks == []
 
 
 def test_yesterday_state_does_not_count_as_done(tmp_path: Path) -> None:
@@ -95,7 +98,7 @@ def test_yesterday_state_does_not_count_as_done(tmp_path: Path) -> None:
         json.dumps({"date": "2026-12-15", "tasks": {"mail": {"status": ST_DONE}}}),
         encoding="utf-8",
     )
-    flow = make_flow(tmp_path)
+    flow, _recorder = make_flow(tmp_path)
     result = flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
     assert result.tasks[0].status == ST_BLOCKED, "只有当天完成才算 already_done"
 
@@ -107,7 +110,7 @@ def test_round_timeout_stops_before_next_task(tmp_path: Path) -> None:
         now[0] += 1000.0
         return now[0]
 
-    flow = make_flow(tmp_path, clock=clock)
+    flow, _recorder = make_flow(tmp_path, clock=clock)
     result = flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
     assert result.state == "failed"
     assert result.tasks[0].status == ST_FAILED

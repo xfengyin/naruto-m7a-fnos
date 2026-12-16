@@ -13,8 +13,11 @@ def test_two_layers_are_independent() -> None:
     manager.set_game(layers.expired(last_ok_at="2026-12-16T10:00:00+08:00"))
 
     payload = manager.as_dict(server_time="2026-12-16T12:05:00+08:00")
-    assert payload["start_layer"]["state"] == "ready"
-    assert payload["game_layer"]["state"] == "expired"
+    start = payload["start_layer"]
+    game = payload["game_layer"]
+    assert isinstance(start, dict) and isinstance(game, dict)
+    assert start["state"] == "ready"
+    assert game["state"] == "expired"
     assert "state" not in payload or payload.get("state") is None, "不得有合并状态字段"
     assert manager.rescan_hint() == "火影层需要重新进入游戏登录"
 

@@ -62,3 +62,19 @@
 面板在 `$APPDEST/panel.sock` 监听，模式 `0660`（按本机已装应用多数派：ClaudeCode/dianciniu/scnet 都是 0660）。
 若真机从应用入口打开仍是 502，**先只改一个常量**：`src/naruto_fnos/gateway.py` 的 `SOCKET_MODE` 改 `0o666`
 （`fnmedia-ext` 装了且可用，就是 0666），**不要改监听逻辑、不要改 `ui/config`**。改完递增版本重打包。
+
+## 7. 网关前缀（`/app/com.naruto.fnos`）
+
+平台网关**不剥前缀**（实测：`ClaudeCode`、`meowtv` 的 socket 只认 `/app/<name>/`，根路径返回 404）。
+因此面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥掉 `gateway.GATEWAY_PREFIX`，
+带前缀与不带前缀两种路径都服务静态资源与全部 `/api/*`；`GET /api/config` 的 `base_path`
+回填为 `/app/com.naruto.fnos`，前端按它拼接口即可。
+
+红线：剥前缀**不放宽**认证与 CSRF —— 经网关（unix 传输）仍判非本机直连，写请求仍必须带
+`X-Naruto-Request: 1`。
+
+## 8. socket 属组
+
+socket 用 `0660 <运行用户>:www-data`（nginx worker 是 `www-data`；已装 `cn.scnet.client/app.sock`
+就是 `660 root:www-data`）。若平台不允许改组或组不存在，自动退回 `0666` 并在
+`panel-events.log` 记一行 `gateway socket permissions mode=0o666 (group www-data unavailable)`。

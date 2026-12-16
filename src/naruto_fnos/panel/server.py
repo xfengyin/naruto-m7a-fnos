@@ -264,6 +264,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         """覆盖默认实现：请求行可能带 cookie，一律不落日志。"""
         return
 
+    def _normalized_path(self) -> str:
+        """把请求路径归一化到「面板根」：剥掉 `/app/com.naruto.fnos` 前缀。
+
+        平台网关**不剥前缀**（实测 ClaudeCode/meowtv 的 socket 只认 `/app/<name>/`），
+        所以带前缀与不带前缀两种都要能服务；归一化只在这里做一次，其它路由不要各自判断。
+        """
+        raw = urlparse(self.path).path
+        prefix = gateway.GATEWAY_PREFIX
+        if raw == prefix or raw.startswith(prefix + "/"):
+            stripped = raw[len(prefix) :]
+            return stripped or "/"
+        return raw
+
     def _send(
         self,
         status: int,
@@ -414,7 +427,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = self._normalized_path()
         ctx = self.ctx
 
         if path in ("/", "/index.html"):
@@ -492,7 +505,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         self._error(404, "not_found", "接口不存在")
 
     def do_PUT(self) -> None:
-        path = urlparse(self.path).path
+        path = self._normalized_path()
         if path != "/api/config/panel":
             self._error(404, "not_found", "接口不存在")
             return
@@ -532,7 +545,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
-        path = urlparse(self.path).path
+        path = self._normalized_path()
         if not path.startswith("/api/"):
             self._error(404, "not_found", "接口不存在")
             return
@@ -610,7 +623,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         return {
             "panel": panel.as_dict(),
             "lan": {"enabled": bool(network.get("allow_lan"))},
-            "base_path": "",
+            "base_path": gateway.GATEWAY_PREFIX,
             "version": self.ctx.version,
         }
 
@@ -1208,10 +1221,8 @@ def build_unix_server(ctx: PanelContext, app_dest: Path | None = None) -> UnixPa
         raise config.PortError(
             config.E_PORT_BIND_PERM, f"无法创建网关 socket {path}：{exc}"
         ) from exc
-    try:
-        os.chmod(path, gateway.SOCKET_MODE)
-    except OSError:
-        pass
+    shape = gateway.apply_socket_permissions(path)
+    append_event(ctx, f"gateway socket permissions {shape}")
     return server
 
 

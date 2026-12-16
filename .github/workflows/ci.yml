@@ -225,7 +225,9 @@ jobs:
         # 图标目前是占位图（非设计稿）；设计稿到位后直接覆盖同名文件即可。
         run: python packaging/make_icons.py
 
-      - name: Build FPK
+      - name: Build FPK (socket entry, 交付) and port fallback
+        # socket 是交付形态；port 是「socket 网关打不开」时的整包替换备用件。
+        # 两者都构建并各自自检，保证备用件不会在需要时才发现打不出来。
         run: |
           set -euo pipefail
           VERSION=$(python - <<'PYVER'
@@ -236,15 +238,19 @@ jobs:
           )
           echo "PACKAGE_VERSION=$VERSION" >> "$GITHUB_ENV"
           bash packaging/build-fpk.sh "$VERSION" dist
+          bash packaging/build-fpk.sh "$VERSION" dist --entry-mode port
 
       - name: Verify FPK contents
         # 自检：必需成员、禁止项（__pycache__/profile/cookie/initial_password 等）、
         # 面板 7 个发布资产、manifest 定稿口径（无 service_port、checkport=false）、
         # socket 网关入口、accessPerm 为字符串、app/VERSION 与包版本一致。
         run: |
+          set -euo pipefail
           python packaging/verify-fpk.py --self-test
           python packaging/verify-fpk.py "dist/com.naruto.fnos_${PACKAGE_VERSION}.fpk" \
-            --expect-version "$PACKAGE_VERSION"
+            --expect-version "$PACKAGE_VERSION" --entry-mode socket
+          python packaging/verify-fpk.py "dist/com.naruto.fnos_${PACKAGE_VERSION}-port.fpk" \
+            --expect-version "$PACKAGE_VERSION" --entry-mode port
 
       - name: Record package summary
         run: |
@@ -260,6 +266,10 @@ jobs:
             echo "| sha256 | $(sha256sum "$FPK" | cut -d' ' -f1) |"
             echo "| app/VERSION | ${PACKAGE_VERSION} |"
             echo "| 打包工具 | fnpack 1.3.4（官方 CDN，runner 上安装） |"
+            echo "| 备用包 | $(basename "dist/com.naruto.fnos_${PACKAGE_VERSION}-port.fpk") | $(stat -c%s "dist/com.naruto.fnos_${PACKAGE_VERSION}-port.fpk") bytes | $(sha256sum "dist/com.naruto.fnos_${PACKAGE_VERSION}-port.fpk" | cut -d' ' -f1) |"
+            echo ""
+            echo "> 注：fnpack 会把自身构建时间写进 tar 头，**同一份源码两次构建 sha256 不同**（实测）。"
+            echo "> 交付物身份 = 源提交 + fnpack 版本 + 本次 sha256；不要用「重建 sha 相同」做门禁。"
           } | tee package-summary.md
           python packaging/verify-fpk.py "$FPK" --expect-version "$PACKAGE_VERSION" \
             > package-verify.json || true

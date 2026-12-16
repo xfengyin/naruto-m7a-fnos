@@ -51,7 +51,9 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def resolve_port(data_dir: Path, app_dest: Path, override: int | None) -> tuple[int | None, str, bool]:
+def resolve_port(
+    data_dir: Path, app_dest: Path, override: int | None
+) -> tuple[int | None, str, bool]:
     """端口来源优先级：--port > settings.json > 包内 ui/config > manifest。
 
     返回 (端口, 来源标签, 是否权威)。只有 --port / settings.json 算运行时真值；
@@ -196,7 +198,9 @@ def collect(data_dir: Path, app_dest: Path, run: str, port_override: int | None)
         name: stat_meta(data_dir / name) for name in ("initial_password.txt", "auth.json")
     }
     existing = [meta for meta in record["secrets"].values() if meta.get("exists")]
-    record["secrets_all_0600"] = bool(existing) and all(meta.get("mode") == "0600" for meta in existing)
+    record["secrets_all_0600"] = bool(existing) and all(
+        meta.get("mode") == "0600" for meta in existing
+    )
     record["data_dir_meta"] = stat_meta(data_dir)
 
     record["logs"] = {
@@ -234,7 +238,10 @@ def render_checks(record: dict) -> str:
         f"our_markers = {record['root_crontab']['our_marker_count']}",
         "--- secrets (metadata only, content NOT read) ---",
     ]
-    lines += [f"{name}: {json.dumps(meta, ensure_ascii=False)}" for name, meta in record["secrets"].items()]
+    lines += [
+        f"{name}: {json.dumps(meta, ensure_ascii=False)}"
+        for name, meta in record["secrets"].items()
+    ]
     lines += [
         f"secrets_all_0600 = {record['secrets_all_0600']}",
         "--- lifecycle.log tail ---",

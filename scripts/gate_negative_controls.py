@@ -47,7 +47,10 @@ PORT_ASSIGN = re.compile(r"(?i)\bport\b\s*[:=]\s*['\"]?(?<![\d.])(\d{4,5})(?![\d
 PORT_HOST_PORT = re.compile(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\s*:\s*(\d{2,5})(?![\d.])")
 SECRET_PATTERNS = (
     (re.compile(r"naruto_session\s*=\s*[A-Za-z0-9._-]{8,}", re.IGNORECASE), "会话 cookie 实值"),
-    (re.compile(r"authorization\s*:\s*bearer\s+[A-Za-z0-9._-]{8,}", re.IGNORECASE), "Bearer token 实值"),
+    (
+        re.compile(r"authorization\s*:\s*bearer\s+[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+        "Bearer token 实值",
+    ),
     (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.IGNORECASE), "疑似 token/密钥长串"),
     (re.compile(r"naruto-[0-9a-f]{16}", re.IGNORECASE), "疑似初始密码实值"),
     (re.compile(r"initial_password\.txt\s*[:=]\s*\S+"), "初始密码文件内容"),
@@ -131,17 +134,23 @@ def plant(tmp: Path, name: str, content: str) -> Path:
 def check_static_gate(report: Report) -> None:
     """面板静态检查器的负控（NC-S1..NC-S4）。"""
     if not STATIC_CHECKER.is_file():
-        report.add(Result("NC-S*", "面板静态检查器存在", "PENDING", "scripts/check_panel_static.py 不存在"))
+        report.add(
+            Result("NC-S*", "面板静态检查器存在", "PENDING", "scripts/check_panel_static.py 不存在")
+        )
         return
 
     tmp = Path(tempfile.mkdtemp(prefix="nc-static-"))
     try:
         # NC-S1：写死主机:端口 —— 必须被检出（这条 CI 已在跑，这里保持可复验）
-        rc, out = run_static_checker(plant(tmp, "s1", '<script>fetch("http://127.0.0.1:8090/api")</script>'))
+        rc, out = run_static_checker(
+            plant(tmp, "s1", '<script>fetch("http://127.0.0.1:8090/api")</script>')
+        )
         if rc == 1:
             report.add(Result("NC-S1", "写死 http://127.0.0.1:8090 必须被检出", "PASS"))
         else:
-            report.add(Result("NC-S1", "写死主机:端口必须被检出", "FAIL", f"rc={rc}，检查器没有报错"))
+            report.add(
+                Result("NC-S1", "写死主机:端口必须被检出", "FAIL", f"rc={rc}，检查器没有报错")
+            )
 
         # NC-S2：相对路径 —— 必须放行（防止「永远报错」也算通过）
         rc, out = run_static_checker(plant(tmp, "s2", '<script>fetch("/api/config")</script>'))
@@ -200,7 +209,9 @@ def check_port_validator(report: Report) -> None:
     except config.ConfigError:
         report.add(Result("NC-P1", "保留端口 8080 被拒", "PASS"))
     except Exception as exc:  # 抛错类型不对同样不可信
-        report.add(Result("NC-P1", "保留端口被拒", "FAIL", f"抛了 {type(exc).__name__} 而不是 ConfigError"))
+        report.add(
+            Result("NC-P1", "保留端口被拒", "FAIL", f"抛了 {type(exc).__name__} 而不是 ConfigError")
+        )
 
     # NC-P2：边界值（1024/65535 收，1023/65536 拒）
     try:
@@ -220,18 +231,31 @@ def check_port_validator(report: Report) -> None:
 
     # NC-P3：默认端口不得落在保留清单（用户明确要求）
     if config.DEFAULT_PORT in config.RESERVED_PORTS:
-        report.add(Result("NC-P3", "DEFAULT_PORT 不在保留清单", "FAIL", f"{config.DEFAULT_PORT} 在黑名单里"))
+        report.add(
+            Result(
+                "NC-P3", "DEFAULT_PORT 不在保留清单", "FAIL", f"{config.DEFAULT_PORT} 在黑名单里"
+            )
+        )
     else:
         report.add(Result("NC-P3", "DEFAULT_PORT 不在保留清单", "PASS"))
 
     # NC-P4：契约文档里的 reserved_ports 必须都被服务端拒绝（防文档与代码漂移）
     if not API_CONTRACT.is_file():
-        report.add(Result("NC-P4", "契约文档端口清单与服务端一致", "PENDING", "docs/api-contract.md 缺失"))
+        report.add(
+            Result("NC-P4", "契约文档端口清单与服务端一致", "PENDING", "docs/api-contract.md 缺失")
+        )
     else:
         text = API_CONTRACT.read_text(encoding="utf-8")
         match = re.search(r'"reserved_ports":\s*\[([^\]]*)\]', text)
         if not match:
-            report.add(Result("NC-P4", "契约文档端口清单与服务端一致", "GAP", "文档里找不到 reserved_ports 示例"))
+            report.add(
+                Result(
+                    "NC-P4",
+                    "契约文档端口清单与服务端一致",
+                    "GAP",
+                    "文档里找不到 reserved_ports 示例",
+                )
+            )
         else:
             ports = {int(x) for x in re.findall(r"\d+", match.group(1))}
             missing = sorted(p for p in ports if p not in config.RESERVED_PORTS)
@@ -245,17 +269,28 @@ def check_port_validator(report: Report) -> None:
                     )
                 )
             else:
-                report.add(Result("NC-P4", "契约文档端口清单与服务端一致", "PASS", f"{len(ports)} 个端口全部命中"))
+                report.add(
+                    Result(
+                        "NC-P4",
+                        "契约文档端口清单与服务端一致",
+                        "PASS",
+                        f"{len(ports)} 个端口全部命中",
+                    )
+                )
 
 
 def check_js_port_parity(report: Report) -> None:
     """前端端口校验负控：用 node 直接跑边界与保留端口，证明它也会拒。"""
     node = shutil.which("node")
     if node is None or not PORTS_JS.is_file():
-        report.add(Result("NC-J1", "前端 validatePort 负控", "PENDING", "node 或 panel/assets/ports.js 缺失"))
+        report.add(
+            Result(
+                "NC-J1", "前端 validatePort 负控", "PENDING", "node 或 panel/assets/ports.js 缺失"
+            )
+        )
         return
     script = """
-import { validatePort } from %s;
+import { validatePort } from __PORTS_JS__;
 const cfg = { panel: { min_port: 1024, max_port: 65535,
   recommended_port: 18765, reserved_ports: [8080, 8090, 3000, 32400] } };
 const cases = [
@@ -269,7 +304,9 @@ for (const [p, expectOk] of cases) {
 }
 console.log(bad === 0 ? "JS-OK" : "JS-BAD " + bad);
 process.exit(bad === 0 ? 0 : 1);
-""" % json.dumps(str(PORTS_JS))
+    """
+    script = script.replace("__PORTS_JS__", json.dumps(str(PORTS_JS)))
+
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         capture_output=True,
@@ -286,12 +323,20 @@ process.exit(bad === 0 ? 0 : 1);
     # NC-J2：前端端口单测本身要能跑（8 项）
     if PORTS_TEST.is_file():
         proc = subprocess.run(
-            [node, "--test", str(PORTS_TEST)], capture_output=True, text=True, timeout=120, check=False
+            [node, "--test", str(PORTS_TEST)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
         )
         if proc.returncode == 0:
             report.add(Result("NC-J2", "panel/dev/ports_test.mjs 8 项通过", "PASS"))
         else:
-            report.add(Result("NC-J2", "panel/dev/ports_test.mjs", "FAIL", (proc.stdout + proc.stderr)[-300:]))
+            report.add(
+                Result(
+                    "NC-J2", "panel/dev/ports_test.mjs", "FAIL", (proc.stdout + proc.stderr)[-300:]
+                )
+            )
     else:
         report.add(Result("NC-J2", "panel/dev/ports_test.mjs", "PENDING", "缺失"))
 
@@ -407,7 +452,9 @@ def check_pending_gates(report: Report) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="门禁负控自检")
-    parser.add_argument("--strict", action="store_true", help="GAP/PENDING 也判失败（阶段 5、发版用）")
+    parser.add_argument(
+        "--strict", action="store_true", help="GAP/PENDING 也判失败（阶段 5、发版用）"
+    )
     args = parser.parse_args(argv)
 
     report = Report()

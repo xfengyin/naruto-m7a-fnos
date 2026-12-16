@@ -93,14 +93,29 @@ class FakeTransport:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
         self.clicks: list[tuple[int, int]] = []
+        self.navigated: list[str] = []
+        self.eval_values: list[object] = []
+        self._eval_script: str | None = None
 
     def capture(self) -> tuple[bytes, tuple[int, int], tuple[int, int, int, int]]:
         if self.fail:
             raise RuntimeError("renderer crashed")
         return PNG, (1280, 520), (0, 60, 1280, 460)
 
+    def capture_clip(self, x: int, y: int, width: int, height: int) -> bytes:
+        return PNG
+
     def click(self, x: int, y: int) -> None:
         self.clicks.append((x, y))
+
+    def navigate(self, url: str) -> None:
+        self.navigated.append(url)
+
+    def evaluate(self, expression: str) -> object:
+        self._eval_script = expression
+        if self.eval_values:
+            return self.eval_values.pop(0)
+        return None
 
 
 def test_driver_launch_uses_whitelisted_flags() -> None:

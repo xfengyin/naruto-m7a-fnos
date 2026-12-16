@@ -98,6 +98,7 @@ class PanelContext:
     run_state: dict[str, Any] = field(default_factory=dict)
     run_state_lock: Any = field(default_factory=threading.Lock)
     session_probe: Any = None
+    qr_manager: Any = None
     run_audit_path: Path | None = None
     # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）
     transport_is_unix: bool = False
@@ -918,6 +919,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             probed = probe.probe()
             self.ctx.session.from_probe(probed)
             layers_summary = {name: layer.state for name, layer in probed.items()}
+            # 扫码管理器按 START 层状态维护二维码（只产码/判登录，不代点）。
+            manager = self.ctx.qr_manager
+            if manager is not None and self.ctx.driver is not None:
+                start_state = probed.get("start_layer").state
+                try:
+                    manager.sync(start_state)
+                except Exception:  # noqa: BLE001 - 产码失败只影响码，不影响心跳
+                    pass
         self._send(
             200,
             {
@@ -1080,6 +1089,22 @@ class PanelHandler(BaseHTTPRequestHandler):
         self._send(200, {"mode": target, "port_editable": self.ctx.panel().port_editable})
 
     def _handle_qr_refresh(self) -> None:
+        """换码/取码：有扫码管理器时先按 START 层状态产码（真码经 set_image 注入内存）。
+
+        产码成功（pending_scan 且有图）直接返回；否则走状态机的换码/节流语义。
+        """
+        manager = self.ctx.qr_manager
+        if manager is not None:
+            start_state = self._start_state()
+            try:
+                if manager.sync(start_state):
+                    snapshot = self.ctx.qr.snapshot()
+                    payload = snapshot.as_dict()
+                    payload["expires_at"] = self._now_plus(snapshot.remaining_seconds)
+                    self._send(200, payload)
+                    return
+            except Exception:  # noqa: BLE001 - 产码失败走原状态机语义（409/429）
+                pass
         try:
             snapshot = self.ctx.qr.refresh()
         except ScanPending as exc:
@@ -1091,6 +1116,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         payload = snapshot.as_dict()
         payload["expires_at"] = self._now_plus(snapshot.remaining_seconds)
         self._send(200, payload)
+
+    def _start_state(self) -> str:
+        """当前 START 层状态（探测未接线时按 unknown 处理）。"""
+        session = self.ctx.session
+        if session is not None:
+            return str(session.start_layer.state or "unknown")
+        return "unknown"
 
 
 def _run_message(state: str, reason: str | None) -> str:
@@ -1271,14 +1303,37 @@ def serve_unix_in_thread(
 
 
 def build_runtime() -> Any:
-    """生产入口装配：面板 + 会话 + 执行器（驱动留阶段 5）。
+    """生产入口装配：面板 + 会话 + 执行器 + 真实驱动（应用自起 Chromium，0.1.5）。
 
     `python -m naruto_fnos.panel` 与 `cmd/main` 都走这里，避免「面板起来了但
     /api/run 没有执行器」这类接线断裂。
+
+    0.1.5：驱动不再「留阶段 5」——照参考仓机制由应用自己拉起浏览器（内置/首装
+    下载 Chrome for Testing，或 NARUTO_BROWSER 指定），面板接调试端口出画面与二维码；
+    浏览器缺失或启动失败只记状态（driver_not_configured/launch_failed），面板照常服务。
     """
     from naruto_fnos import app as app_module
+    from naruto_fnos.driver import real as real_driver
+    from naruto_fnos.session import real_probe
 
-    return app_module.build_app(resolve_data_dir(), resolve_app_dest())
+    data_dir = resolve_data_dir()
+    app_dest = resolve_app_dest()
+    try:
+        return app_module.build_app(
+            data_dir,
+            app_dest,
+            driver_factory=real_driver.real_driver_factory(
+                target=app_module.TARGET_START,
+                profile_dir=data_dir / "browser" / "profile",
+            ),
+            target=app_module.TARGET_START,
+            probe_factory=real_probe.make_start_probe,
+        )
+    except Exception as exc:  # noqa: BLE001 - 驱动装配失败不能让面板打不开
+        app = app_module.build_app(data_dir, app_dest)
+        app.panel.driver_status = "not_ready"
+        app.panel.driver_reason = f"driver_not_available: {type(exc).__name__}"
+        return app
 
 
 def main() -> int:

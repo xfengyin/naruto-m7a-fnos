@@ -195,6 +195,12 @@ jobs:
         # 代码从未创建 → 包装得上、应用入口 502，CI 当时完全看不出来。
         run: python scripts/check_gateway_socket.py
 
+      - name: Check QR producer wiring
+        # 0.1.4 真机事故：QrTracker.set_image 零调用 → 点扫码永远无码。门禁断言
+        # src 里必须存在 set_image 调用点 + qr_manager 已接线 + 码不落盘（红线）。
+        # 对偶：删掉产码调用点必须红（--self-test 已实测坏树必红）。
+        run: python scripts/check_qr_producer.py
+
       - name: Check CI summary wiring
         # 断言除 summary 外的每个 job 都被 summary 的 needs 与判定覆盖，
         # 防止「新加 job 忘了接线」造成它红了也挡不住合并（测试工程师提的假绿点）。

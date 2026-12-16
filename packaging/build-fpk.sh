@@ -7,7 +7,7 @@
 # 用法：packaging/build-fpk.sh <版本号，如 0.1.0> [输出目录] [--entry-mode socket|port]
 #
 # entry-mode 决定 app/ui/config 的入口形态（docs/port-config.md 的 entry_mode 定稿）：
-#   socket（默认）：统一网关，与端口解耦，url/gatewayPrefix=/app/com.naruto.fnos
+#   socket（默认）：统一网关，与端口解耦，url/gatewayPrefix=/app/com-naruto-fnos（平台短横线形态）
 #   port        ：回退方案，protocol=http + port=${port}，依赖应用中心配置项 port
 # 备用包用于「socket 网关打不开」时整包替换，不在用户面前现场调网关。
 set -euo pipefail
@@ -76,9 +76,9 @@ data = json.load(open(path, encoding="utf-8"))
 for key, node in (data.get(".url") or {}).items():
     if mode == "socket":
         node["protocol"] = ""
-        node["gatewayPrefix"] = "/app/com.naruto.fnos"
+        node["gatewayPrefix"] = "/app/com-naruto-fnos"
         node["gatewaySocket"] = "panel.sock"
-        node["url"] = "/app/com.naruto.fnos"
+        node["url"] = "/app/com-naruto-fnos/"
         node.pop("port", None)
     else:  # port：回退到 ${port}（值来自 wizard/install|config 的 port 字段）
         node["protocol"] = "http"

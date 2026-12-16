@@ -189,4 +189,4 @@ def test_packaged_ui_config_matches_gateway_constants() -> None:
     entry = raw[".url"]["com.naruto.fnos.Application"]
     assert entry["gatewaySocket"] == gateway.GATEWAY_SOCKET_NAME
     assert entry["gatewayPrefix"] == gateway.GATEWAY_PREFIX
-    assert entry["url"] == gateway.GATEWAY_PREFIX
+    assert entry["url"] == gateway.GATEWAY_PREFIX + "/", "url 带尾斜杠（仿 tgpa，入口直接可用）"

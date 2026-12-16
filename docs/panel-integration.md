@@ -63,12 +63,19 @@
 若真机从应用入口打开仍是 502，**先只改一个常量**：`src/naruto_fnos/gateway.py` 的 `SOCKET_MODE` 改 `0o666`
 （`fnmedia-ext` 装了且可用，就是 0666），**不要改监听逻辑、不要改 `ui/config`**。改完递增版本重打包。
 
-## 7. 网关前缀（`/app/com.naruto.fnos`）
+## 7. 网关前缀（`/app/com-naruto-fnos`，平台短横线形态）
 
 平台网关**不剥前缀**（实测：`ClaudeCode`、`meowtv` 的 socket 只认 `/app/<name>/`，根路径返回 404）。
-因此面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥掉 `gateway.GATEWAY_PREFIX`，
-带前缀与不带前缀两种路径都服务静态资源与全部 `/api/*`；`GET /api/config` 的 `base_path`
-回填为 `/app/com.naruto.fnos`，前端按它拼接口即可。
+**0.1.3 真机事故**：网关对带点 appname 用短横线（tgpa 先例），点号前缀 `/app/com.naruto.fnos`
+不被 trim_http_cgi 注册（info.log：`has socket prefix [...] but it is not valid`），门户点开即
+网关 404 Not Found，请求到不了面板。
+
+因此（0.1.4 起）：
+- `gateway.GATEWAY_PREFIX = /app/com-naruto-fnos`（平台注册形态）；`base_path` 恒为它；
+- 面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥短横线前缀，并**同时兼容**
+  点号 `LEGACY_GATEWAY_PREFIX = /app/com.naruto.fnos`（0.1.3 及更早的直连/旧缓存）；
+- 精确无尾斜杠入口（两种前缀）都 301 补斜杠，避免相对资源解析错位（Not Found 的另一半）；
+- ui/config：`gatewayPrefix=/app/com-naruto-fnos`、`url=/app/com-naruto-fnos/`（带尾斜杠，仿 tgpa）。
 
 红线：剥前缀**不放宽**认证与 CSRF —— 经网关（unix 传输）仍判非本机直连，写请求仍必须带
 `X-Naruto-Request: 1`。

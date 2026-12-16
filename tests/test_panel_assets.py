@@ -140,7 +140,7 @@ def test_port_section_supports_read_only_mode() -> None:
 def test_api_uses_base_path_from_config() -> None:
     api_js = _read(API_JS)
     app = _read(APP_JS)
-    # ------------------------------------------------------------
+    assert "export function setApiBase" in api_js, "api.js 应提供 setApiBase(base_path)"
     assert "base_path" in app, "前端应在拿到 config 后用 base_path 设置前缀"
     assert "/api/" not in api_js.replace("`${prefix}/api/`", ""), "api.js 不应把 /api/ 写死在多处"
 

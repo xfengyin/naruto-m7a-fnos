@@ -10,12 +10,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validatePort } from "../assets/ports.js";
 
+// 保留端口与默认值来自服务端导出（scripts/dump_panel_reserved_ports.py 生成），
+// 不再手抄 —— 手抄会与 config.RESERVED_PORTS 漂移，导致前端永远绿、后端已经改了。
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = JSON.parse(
+  readFileSync(join(HERE, "reserved_ports.generated.json"), "utf8"),
+);
+
+// fixture 里服务端的 DEFAULT_PORT 在 /api/config 上是对外的 recommended_port，
+// 这里显式映射一次，避免前端猜字段名。
 const CFG = {
   panel: {
-    min_port: 1024,
-    max_port: 65535,
-    recommended_port: 18765,
-    reserved_ports: [80, 443, 3000, 3100, 3306, 5432, 5666, 6379, 8080, 8090, 8888, 32400],
+    min_port: FIXTURE.min_port,
+    max_port: FIXTURE.max_port,
+    recommended_port: FIXTURE.default_port,
+    reserved_ports: FIXTURE.reserved_ports,
   },
 };
 

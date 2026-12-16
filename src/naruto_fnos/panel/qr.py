@@ -79,6 +79,8 @@ class QrTracker:
         self._issued_at = 0.0
         self._last_refresh = 0.0
         self._refresh_count = 0
+        # 二维码图片只存内存（不落盘、不写日志、不进备份），由会话层渲染后注入。
+        self._image: bytes | None = None
 
     def _remaining(self) -> int:
         if self._state not in (STATE_PENDING_SCAN, STATE_WAITING_SCAN):
@@ -89,9 +91,20 @@ class QrTracker:
         if self._state in (STATE_PENDING_SCAN, STATE_WAITING_SCAN) and self._remaining() <= 0:
             self._state = STATE_EXPIRED
 
+    def set_image(self, image: bytes | None) -> None:
+        """会话层渲染出真实二维码 PNG 后注入；None 表示暂无图。"""
+        with self._lock:
+            self._image = image or None
+
+    def image(self) -> bytes | None:
+        """当前二维码图片（内存副本）；没有则 None。"""
+        with self._lock:
+            return self._image
+
     def start(self) -> QrSnapshot:
         """展示一张新码（首次获取，不计入 refresh_count）。"""
         with self._lock:
+            self._image = None
             self._state = STATE_PENDING_SCAN
             self._issued_at = self._clock()
             # 首次展示不算一次「换码」，不参与节流判定。
@@ -115,6 +128,7 @@ class QrTracker:
             now = self._clock()
             if now - self._last_refresh < MIN_REFRESH_INTERVAL_SECONDS:
                 raise RateLimited("换码过于频繁，请稍候")
+            self._image = None
             self._state = STATE_PENDING_SCAN
             self._issued_at = now
             self._last_refresh = now
@@ -124,12 +138,14 @@ class QrTracker:
     def consume(self) -> QrSnapshot:
         """登录成功后作废当前码。"""
         with self._lock:
+            self._image = None
             self._state = STATE_CONSUMED
             return self._snapshot()
 
     def release(self) -> QrSnapshot:
         """离开页面时释放，二维码立即不可用。"""
         with self._lock:
+            self._image = None
             if self._state in (STATE_PENDING_SCAN, STATE_WAITING_SCAN):
                 self._state = STATE_INVALIDATED
             return self._snapshot()

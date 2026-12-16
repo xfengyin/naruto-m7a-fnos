@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config
-from naruto_fnos.panel import auth
+from naruto_fnos.panel import admin, auth, guards
 from naruto_fnos.panel.qr import (
     STATE_PENDING_SCAN,
     STATE_WAITING_SCAN,
@@ -79,6 +79,9 @@ class PanelContext:
     running_port: int | None = None
     sessions: auth.SessionStore = field(default_factory=auth.SessionStore)
     qr: QrTracker = field(default_factory=QrTracker)
+    limiter: admin.ConfirmLimiter = field(default_factory=admin.ConfirmLimiter)
+    # 传输层是否是 unix socket（FNOS 应用入口经网关转发时算远端）
+    transport_is_unix: bool = False
     web_dir: Path | None = None
 
     def panel(self) -> config.PanelConfig:
@@ -131,22 +134,6 @@ def read_json_file(path: Path, default: Any) -> Any:
             return json.load(handle)
     except (OSError, ValueError):
         return default
-
-
-def auth_required(mode: str, client_ip: str, forwarded_for: str | None) -> bool:
-    """按 auth.mode 判断本次请求是否需要凭据。
-
-    - off：一律不需要（用户要求的出厂默认）
-    - local_only：只有「回环直连且没有经过反代」的请求免密；经 FNOS 入口
-      （socket 网关/端口映射会带 X-Forwarded-For）进来的请求仍要密码
-    - always：一律需要
-    """
-    if mode == config.AUTH_MODE_OFF:
-        return False
-    if mode == config.AUTH_MODE_LOCAL_ONLY:
-        direct = client_ip in ("127.0.0.1", "::1") and not forwarded_for
-        return not direct
-    return True
 
 
 def auth_warning(mode: str) -> str | None:
@@ -271,13 +258,71 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _authenticated(self) -> bool:
         return self.ctx.sessions.touch(self._token())
 
+    def _headers_lower(self) -> dict[str, str]:
+        """请求头的全小写字典（同一 key 只取第一个值）。"""
+        result: dict[str, str] = {}
+        for key, value in self.headers.items():
+            result.setdefault(key.lower(), value)
+        return result
+
+    def _is_local_direct(self) -> bool:
+        """是否真的是本机直连（决定能否免确认码）。"""
+        panel = self.ctx.panel()
+        return guards.is_local_direct(
+            client_ip=self._client_ip(),
+            headers=self._headers_lower(),
+            host_header=self.headers.get("Host"),
+            running_port=self.ctx.running_port or panel.port,
+            transport_is_unix=self.ctx.transport_is_unix,
+        )
+
     def _authorized(self) -> bool:
-        """按 auth.mode 判定；免密模式下不再要求登录态。"""
+        """按 auth.mode 判定；off 全放行，local_only 只放行本机直连。"""
         mode = config.auth_mode(self.ctx.data_dir)
-        forwarded = self.headers.get("X-Forwarded-For")
-        if not auth_required(mode, self._client_ip(), forwarded):
+        if mode == config.AUTH_MODE_OFF:
+            return True
+        if mode == config.AUTH_MODE_LOCAL_ONLY and self._is_local_direct():
             return True
         return self._authenticated()
+
+    def _csrf_blocked(self) -> bool:
+        """非 GET/HEAD 的 CSRF 校验；被拒时已发响应，返回 True。"""
+        code = guards.csrf_error(
+            self.command,
+            headers=self._headers_lower(),
+            running_port=self.ctx.running_port,
+        )
+        if code is None:
+            return False
+        append_event(self.ctx, f"csrf_rejected code={code} ip={self._client_ip()}")
+        self._error(403, code, "非只读请求必须带 X-Naruto-Request: 1 且来源必须是本面板")
+        return True
+
+    def _require_confirm(self) -> bool:
+        """加严类动作的管理确认码校验；本机直连免码。通过返回 True。"""
+        if self._is_local_direct():
+            return True
+        if self.ctx.limiter.locked():
+            retry = self.ctx.limiter.retry_after()
+            append_event(self.ctx, f"admin_confirm_locked retry_after={retry}")
+            self._error(
+                429,
+                admin.E_CONFIRM_LOCKED,
+                f"连续输错确认码，已锁定 {retry} 秒",
+            )
+            return False
+        code = self.headers.get(guards.CONFIRM_HEADER)
+        if admin.verify_confirm_code(self.ctx.data_dir, code):
+            self.ctx.limiter.record_success()
+            return True
+        self.ctx.limiter.record_failure()
+        append_event(self.ctx, f"admin_confirm_rejected ip={self._client_ip()}")
+        self._error(
+            403,
+            admin.E_CONFIRM_REQUIRED,
+            "该操作需要管理确认码（见数据目录 admin_confirm.txt）",
+        )
+        return False
 
     def _read_json(self) -> tuple[dict[str, Any] | None, int]:
         try:
@@ -377,11 +422,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send(200, self._qr_payload())
             return
         if path == "/api/qr/image":
-            snapshot = ctx.qr.snapshot()
-            if snapshot.state in (STATE_PENDING_SCAN, STATE_WAITING_SCAN):
-                self._error(409, config.E_NOT_READY, "二维码图像生成尚未接入会话层")
-            else:
-                self._error(409, config.E_QR_CONSUMED, "二维码已失效，请重新获取")
+            self._handle_qr_image()
             return
         if path == "/api/live":
             self._error(409, config.E_NOT_READY, "游戏层未就绪，暂无实时画面")
@@ -411,8 +452,13 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path != "/api/config/panel":
             self._error(404, "not_found", "接口不存在")
             return
+        if self._csrf_blocked():
+            return
         if not self._authorized():
             self._error(401, config.E_UNAUTHORIZED, "未认证或会话已失效")
+            return
+        # 改端口属于「加严类」：远端必须带管理确认码。
+        if not self._require_confirm():
             return
         payload, status = self._read_json()
         if payload is None:
@@ -446,6 +492,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             self._error(404, "not_found", "接口不存在")
             return
+        if self._csrf_blocked():
+            return
         if path in ("/api/auth/login", "/api/login"):
             self._handle_login()
             return
@@ -459,6 +507,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if path in ("/api/auth/password", "/api/password"):
             self._handle_password()
+            return
+        if path == "/api/auth/mode":
+            self._handle_auth_mode()
             return
         if path == "/api/auth/first-run-ack":
             self._send(200, {"password_changed": auth.password_changed(self.ctx.data_dir)})
@@ -530,6 +581,11 @@ class PanelHandler(BaseHTTPRequestHandler):
             "port_error": panel.port_error,
             "auth_mode": panel.auth_mode,
             "auth_warning": auth_warning(panel.auth_mode),
+            "admin_confirm": {
+                "path": str(admin.confirm_path(self.ctx.data_dir)),
+                "available": admin.confirm_path(self.ctx.data_dir).is_file(),
+                "locked": self.ctx.limiter.locked(),
+            },
             "fnos_entry": {"reachable": None, "note": "阶段 5 实机验收后回填，null 表示未检测"},
             "sessions": self.ctx.sessions.count(),
             "version": self.ctx.version,
@@ -659,6 +715,12 @@ class PanelHandler(BaseHTTPRequestHandler):
         if allow_lan and accept_risk is not True:
             self._error(400, "risk_not_accepted", "开启局域网需要显式确认风险")
             return
+        if allow_lan:
+            if not self._require_confirm():
+                return
+        elif not self._authenticated():
+            self._error(401, config.E_UNAUTHORIZED, "关闭局域网属于降级类动作，需要先登录")
+            return
         path = self.ctx.paths()["network"]
         path.parent.mkdir(parents=True, exist_ok=True)
         auth.atomic_write_json(
@@ -702,6 +764,39 @@ class PanelHandler(BaseHTTPRequestHandler):
             f"schedule enabled={enabled} daily_at={daily_at} simulate_fail={simulate_fail}",
         )
         self._send(200, current)
+
+    def _handle_qr_image(self) -> None:
+        """返回会话层注入的真实二维码 PNG（只在内存，不落盘）。"""
+        snapshot = self.ctx.qr.snapshot()
+        if snapshot.state not in (STATE_PENDING_SCAN, STATE_WAITING_SCAN):
+            self._error(409, config.E_QR_CONSUMED, "二维码已失效，请重新获取")
+            return
+        image = self.ctx.qr.image()
+        if not image:
+            self._error(409, config.E_NOT_READY, "二维码尚未生成，请稍候")
+            return
+        self._send(200, image, "image/png")
+
+    def _handle_auth_mode(self) -> None:
+        """切换认证模式：提级要确认码，降级要已认证（架构 §8 方向性规则）。"""
+        payload, status = self._read_json()
+        if payload is None:
+            self._error(status, "bad_request", "请求体不是合法 JSON")
+            return
+        target = payload.get("mode")
+        if target not in config.AUTH_MODES:
+            self._error(400, config.E_AUTH_MODE_INVALID, "mode 只能是 off/local_only/always")
+            return
+        if target == config.AUTH_MODE_OFF:
+            if not self._authenticated():
+                self._error(401, config.E_UNAUTHORIZED, "关闭登录保护需要先登录（降级类动作）")
+                return
+        else:
+            if not self._require_confirm():
+                return
+        config.set_auth_mode(self.ctx.data_dir, str(target))
+        append_event(self.ctx, f"auth_mode set={target}")
+        self._send(200, {"mode": target, "port_editable": self.ctx.panel().port_editable})
 
     def _handle_qr_refresh(self) -> None:
         try:
@@ -805,6 +900,8 @@ def build_context(
     ensure_dirs(ctx)
     if auth.ensure_auth(data):
         append_event(ctx, "initial_password_generated (value not logged)")
+    if admin.ensure_confirm_code(data):
+        append_event(ctx, "admin_confirm_generated (value not logged)")
     return ctx
 
 

@@ -84,7 +84,7 @@ def panel_payload() -> dict:
     return {
         "port": STATE["port"],
         "running_port": STATE["running_port"],
-        # ------------------------------------------------------------
+        "recommended_port": STATE["recommended"],
         "min_port": 1024,
         "max_port": 65535,
         "reserved_ports": RESERVED,
@@ -314,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "not_found", "文件不存在")
             return
         ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        # ------------------------------------------------------------
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
         self._send(200, target.read_bytes(), ctype)
 
@@ -467,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
             if STATE["entry_mode"] != "socket":
                 return self._error(403, "port_read_only", "当前入口模式下端口只读，请在应用中心配置")
             raw_port = body.get("port")
-            # ------------------------------------------------------------
+            if not isinstance(raw_port, int):
                 return self._error(400, "port_invalid", "端口必须是整数")
             if not 1024 <= raw_port <= 65535:
                 return self._error(400, "port_out_of_range", "端口必须在 1024-65535 之间")

@@ -60,9 +60,7 @@ def post(
     headers: dict[str, str] | None = None,
 ) -> tuple[int, Any]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request(
-        "POST", path, body=json.dumps(body).encode(), headers={**CSRF, **(headers or {})}
-    )
+    conn.request("POST", path, body=json.dumps(body).encode(), headers={**CSRF, **(headers or {})})
     response = conn.getresponse()
     raw = response.read()
     conn.close()
@@ -118,9 +116,7 @@ def test_csrf_still_enforced_with_prefix(panel: tuple[PanelContext, int, Path, A
     assert body["error"]["code"] == "missing_request_header", "剥前缀不能顺手放宽 CSRF"
 
 
-def test_prefixed_unix_request_is_not_local_direct(
-    panel: tuple[PanelContext, int, Path, Any, Any]
-) -> None:
+def test_prefixed_unix_request_is_not_local_direct(panel: tuple[PanelContext, int, Path, Any, Any]) -> None:
     _ctx, _port, path, _tcp, _unix = panel
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(str(path))

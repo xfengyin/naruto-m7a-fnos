@@ -17,4 +17,4 @@ desktop_uidir         = ui
 desktop_applaunchname = com.naruto.fnos.Application
 checkport             = false
 ctl_stop              = true
-changelog             = 0.1.1：修复安装失败——生命周期脚本的模块根写成 $APPDEST/app，而载荷解在 $APPDEST 根，导致 python -m naruto_fnos 报 ModuleNotFoundError、install_callback 非零退出（应用中心显示安装失败）。现按两种布局兼容推导。0.1.0：阶段 3 骨架首个可安装包；不含游戏业务任务。
+changelog             = 0.1.2：面板补 unix socket 监听（FNOS 网关入口 panel.sock，0660）并把网关来的请求一律判为非本机直连；修 0.1.1 遗留的调用路径；联调修正两处错误码处理。0.1.1：修安装失败（生命周期脚本模块根写死 $APPDEST/app）。0.1.0：骨架首包。

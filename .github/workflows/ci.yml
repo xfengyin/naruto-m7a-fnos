@@ -73,13 +73,18 @@ jobs:
 
       - name: Run tests with coverage
         # 覆盖率门禁只在 3.11 腿上算（两腿数字相同，重复跑没意义）。
-        # 阈值必须是实测值向下取整，且只能升不能降；先出报告，测出数字后在同一 PR 里写成实数。
+        # 阈值 = 实测值向下取整，只能升不能降。
+        # 实测依据（run 49713494900，Python 3.11，head 60e…）：TOTAL 1475 行 / 覆盖 1109 行
+        # = 75.19%（COVERAGE-LINE-RATE: 75.19%）。取 floor(75.19) = 75。
+        # 为什么不在 pyproject 里配：那样本地单跑一个测试文件也会因「全仓覆盖率不足」而红，
+        # 是把 CI 判据塞进开发者日常路径。门禁放在 CI 命令行，本地保持自由。
         if: matrix.python-version == '3.11'
         run: |
           python -m pytest -q \
             --cov=src \
             --cov-report=term-missing \
-            --cov-report=xml:coverage.xml
+            --cov-report=xml:coverage.xml \
+            --cov-fail-under=75
           python - <<'PYCOV'
           import xml.etree.ElementTree as ET
           root = ET.parse("coverage.xml").getroot()

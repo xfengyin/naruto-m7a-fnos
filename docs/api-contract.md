@@ -34,6 +34,7 @@
 平台 `trim_http_cgi` 把 `/app/<appname>/...` 原样转给应用，**不剥前缀**（已装 ClaudeCode、meowtv 同形），所以只认根路径的面板会返回 404/白屏。这是 0.1.2 入口打不开的根因，现已固定为以下契约：
 
 - **前缀归一化只有一处**：`PanelHandler._normalized_path()` 剥一次 `gateway.GATEWAY_PREFIX`（= `/app/com.naruto.fnos`，唯一来源 `src/naruto_fnos/gateway.py`）；`do_GET`/`do_POST`/`do_PUT` 与全部静态资源统一走它，因此根路径与带前缀路径都返回 200。
+- **无尾斜杠入口必须 301**：`GET/HEAD /app/com.naruto.fnos`（精确等于 `GATEWAY_PREFIX`、不带 `/`）→ `301 Location: /app/com.naruto.fnos/`。原因：`index.html` 的资源与接口用相对路径，无尾斜杠时浏览器解析到 `/app/assets/*` 而 404（2026-12-16 15:36 真机实测：入口 Not Found 根因）。只服务端一行，不重打前端；非 GET 不跳转，CSRF/认证语义不变。
 - **`base_path` 由服务端下发**：网关形态固定为 `/app/com.naruto.fnos`；前端用 `BASE = (cfg.base_path || "") + "/api"`，不得硬编码前缀，也不得假设 `base_path` 为空。
 - **带前缀不得放宽安全**：认证与 CSRF 按归一化后的方法与路径判定；带前缀的非 GET 缺 `X-Naruto-Request: 1` 仍 `403 missing_request_header`；unix 传输下的心跳仍 `403 heartbeat_local_only`；`local_only` 仍把 unix 传输判为非本机直连。
 - **自检门禁（对偶）**：`GET /` 与 `GET /app/com.naruto.fnos/` 均 200；`GET /api/config` 两种路径均 200 且 `base_path` 一致；带前缀的 `POST /api/auth/mode` 缺 CSRF 头 → 403。去掉前缀归一化必须变红（`tests/test_gateway_prefix.py` + `scripts/` 自检）。

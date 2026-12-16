@@ -1,0 +1,9 @@
+#!/bin/bash
+# 安装回调（占位）。
+#
+# 实现要求（见 packaging/README.md「生命周期注意事项」）：
+#   1) 若 install_state.json 已有旧记录，先把 {version, installed_at} 快照到 previous_install，
+#      再写新 version/installed_at，并清 uninstalled_at；
+#   2) 将 initial_password.txt / auth.json 权限收紧为 0600；
+#   3) 不依赖回调顺序与平台环境变量，重复执行幂等。
+exit 0

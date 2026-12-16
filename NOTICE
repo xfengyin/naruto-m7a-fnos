@@ -1,0 +1,50 @@
+Naruto FNOS Assistant (火影日常小助手 · 飞牛 fnOS 版)
+Copyright (C) 2026 xfengyin and contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License (see LICENSE).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+
+--------------------------------------------------------------------------------
+UPSTREAM ATTRIBUTIONS / 上游来源声明
+--------------------------------------------------------------------------------
+
+This project is a derivative work of the following GPL-3.0 projects. Their
+copyright is held by their respective authors and contributors:
+
+  * March7thAssistant
+    Copyright (C) moesnow and contributors
+    https://github.com/moesnow/March7thAssistant
+    Licensed under GNU GPL-3.0
+    Used as the source of the automation shell and task model.
+
+  * March7thAssistant-fnos
+    Copyright (C) Nosafari and contributors
+    https://github.com/Nosafari/March7thAssistant-fnos
+    Licensed under GNU GPL-3.0
+    Used as the blueprint of the native fnOS FPK structure, wizard, resource
+    installation pipeline and web panel layout.
+
+The following project is NOT redistributed here and no code, pipeline JSON or
+image template asset is copied from it; only its published task-flow design
+ideas were consulted:
+
+  * narutomobile (MaaAutoNaruto)
+    https://github.com/duorua/narutomobile
+    Licensed under GNU AGPL-3.0
+    See README §许可证与来源. If any of its copyrighted expression is ever
+    copied into this repository, the combined work must be distributed under
+    AGPL-3.0 instead.
+
+--------------------------------------------------------------------------------
+DISCLAIMER
+--------------------------------------------------------------------------------
+
+This is an unofficial third-party tool. It is not affiliated with, endorsed or
+authorized by Tencent. Using it may violate the START Cloud Gaming software
+license agreement and the game's terms of service, and may result in temporary
+or permanent account bans. Use at your own risk, with a test account only.

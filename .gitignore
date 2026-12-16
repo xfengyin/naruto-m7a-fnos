@@ -1,0 +1,48 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---- FPK 构建产物（产物走 GitHub Release，不入库）----
+*.fpk
+packaging/build/
+packaging/out/
+
+# ---- 运行时与敏感物（绝不提交）----
+# 数据目录：配置、日志、截图、profile 都可能被误拷进来
+data/
+@vol1/
+# 登录 profile / cookie / 二维码 / 初始密码 / token / 备份
+profile/
+profiles/
+*.cookie
+cookies.json
+*qr*.png
+*qr*.json
+initial_password.txt
+auth.json
+*.token
+token.txt
+secret*
+*.pem
+*.key
+env.sh
+.env
+.env.*
+# 证据与私有原始帧（属于 spike/验收过程，不进仓库）
+evidence/
+private/
+# 日志与截图
+*.log
+logs/
+screenshots/

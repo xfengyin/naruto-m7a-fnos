@@ -1,0 +1,26 @@
+#!/bin/bash
+# 生命周期入口（占位）。
+#
+# 最终实现要包含：面板进程守护、应用用户 crontab 调度安装/清理、
+# 初始密码与 auth.json 权限收紧为 0600。
+# 参考实现见本次 spike 的测试 FPK（spike-fpk/），这里只是占位骨架。
+
+DATA="${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+
+case "$1" in
+  start)
+    echo "start: 面板启动逻辑待实现（DATA=$DATA）" >&2
+    exit 0
+    ;;
+  stop)
+    echo "stop: 面板停止逻辑待实现" >&2
+    exit 0
+    ;;
+  status)
+    exit 3
+    ;;
+  *)
+    echo "Unknown command: $1" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,6 @@
+#!/bin/bash
+# 升级回调（占位）。
+#
+# previous_install.version != 当前版本 时：upgraded_from=旧版本、installed_at 还原旧值、
+# 写 upgraded_at、清 previous_install；版本相同按「卸载后重装」处理，不写升级字段。
+exit 0

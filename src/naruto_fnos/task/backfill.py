@@ -250,7 +250,7 @@ def measure(
             accepted = False
             reason = f"deviation_too_large: {deviation}px > {MAX_DEVIATION_PX}px"
 
-        center = None
+        center: tuple[int, int] | None = None
         if hits:
             center = (
                 sum(item[1][0] for item in hits) // len(hits),

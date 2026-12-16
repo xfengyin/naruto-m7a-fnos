@@ -88,7 +88,7 @@ def test_low_hit_rate_is_rejected(tmp_path: Path) -> None:
     measurements = backfill.measure(content_rect, frames, backfill.load_candidates(candidates))
     entry = measurements["mail_entry"]
     assert entry.accepted is False
-    assert entry.reason.startswith("hit_rate_low")
+    assert (entry.reason or "").startswith("hit_rate_low")
 
 
 def test_drift_beyond_two_pixels_is_rejected(tmp_path: Path) -> None:
@@ -101,28 +101,30 @@ def test_drift_beyond_two_pixels_is_rejected(tmp_path: Path) -> None:
     # 真正跨冷启动的漂移：把 3 次冷启动分别平移 0/1/3 px
     session2 = tmp_path / "session2"
     session2.mkdir()
-    frames = []
+    rows: list[dict[str, object]] = []
     for cold, shift in ((1, 0), (2, 1), (3, 3)):
         for frame in range(4):
             rel = f"c{cold}/{frame}.bin"
             path = session2 / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(f"x{cold}-{frame}".encode())
-            frames.append(
+            rows.append(
                 {
                     "path": rel,
                     "sha256": backfill.sha256_file(path),
                     "cold_start": cold,
-                    "detections": {"mail_entry": [CENTER[0] + shift - 10, CENTER[1] - 10, 20, 20]},
+                    "detections": {
+                        "mail_entry": [CENTER[0] + shift - 10, CENTER[1] - 10, 20, 20]
+                    },
                 }
             )
     (session2 / "session.json").write_text(
-        json.dumps({"content_rect": list(RECT), "frames": frames}), encoding="utf-8"
+        json.dumps({"content_rect": list(RECT), "frames": rows}), encoding="utf-8"
     )
     assert run_cli(session2, candidates) == 1
     rect, loaded = backfill.load_session(session2)
     measured = backfill.measure(rect, loaded, backfill.load_candidates(candidates))
-    assert measured["mail_entry"].reason.startswith("deviation_too_large")
+    assert (measured["mail_entry"].reason or "").startswith("deviation_too_large")
 
 
 def test_tampered_frame_hash_is_rejected(tmp_path: Path) -> None:
@@ -137,14 +139,14 @@ def test_frames_below_minimum_are_rejected(tmp_path: Path) -> None:
     content_rect, frames = backfill.load_session(session)
     measured = backfill.measure(content_rect, frames, backfill.load_candidates(candidates))
     assert measured["mail_entry"].accepted is False
-    assert measured["mail_entry"].reason.startswith("frames_insufficient")
+    assert (measured["mail_entry"].reason or "").startswith("frames_insufficient")
 
 
 def test_missing_cold_start_is_rejected(tmp_path: Path) -> None:
     session, candidates = make_session(tmp_path, cold_starts=2, frames_per_cold=10)
     content_rect, frames = backfill.load_session(session)
     measured = backfill.measure(content_rect, frames, backfill.load_candidates(candidates))
-    assert measured["mail_entry"].reason.startswith("cold_starts_insufficient")
+    assert (measured["mail_entry"].reason or "").startswith("cold_starts_insufficient")
 
 
 def test_apply_writes_evidence_and_marks_verified(tmp_path: Path) -> None:

@@ -183,6 +183,12 @@ jobs:
           grep -q "fail=0" /tmp/gate-nc.txt || {
             echo "::error::负控存在失败项"; exit 1; }
 
+      - name: Check gateway prefix routing
+        # 平台网关**不剥前缀**（实测 ClaudeCode/meowtv 只认 /app/<name>/），应用必须自己服务。
+        # 0.1.2 就是因为只认根路径，用户点入口必然 404/白屏。
+        # 对偶性：去掉 server._normalized_path 的前缀处理，这一步必须变红（已实测）。
+        run: python scripts/check_gateway_prefix.py --self-start
+
       - name: Check gateway socket consistency
         # ui/config 声明的 gatewaySocket 必须与代码里唯一常量 GATEWAY_SOCKET_NAME 一致，
         # 且代码真的用该常量做 AF_UNIX 监听。2026-12-16 的真事故：配置写了 panel.sock，

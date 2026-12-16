@@ -136,12 +136,12 @@ class TaskFlow:
         """执行一轮；失败/阻塞立即停止，不重试、不跳步。"""
         started_ts = self.clock()
         started_at = self.now()
-        records: list[TaskRecord] = []
+        # 先按固定顺序建好三条记录：中途停下时，后面的任务保持 pending 便于面板展示。
+        records = [TaskRecord(task=task) for task in TASK_ORDER]
         round_state = ROUND_SUCCEEDED
 
-        for task in TASK_ORDER:
-            record = TaskRecord(task=task)
-            records.append(record)
+        for record in records:
+            task = record.task
             if self.clock() - started_ts > self.round_seconds:
                 record.status = ST_FAILED
                 record.reason = "round_timeout"
@@ -169,6 +169,12 @@ class TaskFlow:
                 record.reason = f"capture_unusable: {exc}"
                 record.finished_at = self.now()
                 round_state = ROUND_BLOCKED
+                break
+            except RoundTimeout as exc:
+                record.status = ST_FAILED
+                record.reason = f"round_timeout: {exc}"
+                record.finished_at = self.now()
+                round_state = ROUND_FAILED
                 break
             except TaskTimeout as exc:
                 record.status = ST_FAILED
@@ -203,10 +209,10 @@ class TaskFlow:
     ) -> None:
         task_started = self.clock()
         for anchor_id in TASK_ANCHORS[task]:
+            if self.clock() - round_started > self.round_seconds:
+                raise RoundTimeout("本轮超过整轮上限")
             if self.clock() - task_started > self.per_task_seconds:
                 raise TaskTimeout(f"{task} 超过 {self.per_task_seconds} 秒")
-            if self.clock() - round_started > self.round_seconds:
-                raise TaskTimeout("本轮超过整轮上限")
             click_anchor(
                 self.registry,
                 anchor_id,
@@ -227,4 +233,8 @@ class TaskFlow:
 
 
 class TaskTimeout(RuntimeError):
-    """任务或整轮超时。"""
+    """单任务超时（>10 分钟）。"""
+
+
+class RoundTimeout(RuntimeError):
+    """整轮超时（>30 分钟）。"""

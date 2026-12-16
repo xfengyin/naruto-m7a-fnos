@@ -49,11 +49,13 @@ def build_flags(extra: Iterable[str] = ()) -> list[str]:
         lowered = text.lower()
         if any(bad in lowered for bad in FORBIDDEN_SUBSTRINGS):
             raise ForbiddenFlagError(f"禁止的启动参数：{text}")
-        if not any(lowered == allowed.lower() or lowered.startswith(allowed.lower() + "=")
-                   for allowed in VERIFIED_FLAGS):
+        name = lowered.split("=", 1)[0]
+        allowed_names = {flag.split("=", 1)[0].lower() for flag in VERIFIED_FLAGS}
+        if name not in allowed_names:
             raise ForbiddenFlagError(f"不在白名单内的启动参数：{text}")
-        if text not in requested:
-            requested.append(text)
+        name = lowered.split("=", 1)[0]
+        requested = [flag for flag in requested if flag.split("=", 1)[0].lower() != name]
+        requested.append(text)
     return requested
 
 

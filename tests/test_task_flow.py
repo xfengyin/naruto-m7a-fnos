@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from naruto_fnos.task import anchors
@@ -25,20 +26,19 @@ class RecordingDriver:
         self.clicks.append((x, y))
 
 
-def make_flow(tmp_path: Path, clock=None) -> TaskFlow:
+def make_flow(tmp_path: Path, clock: Callable[[], float] | None = None) -> TaskFlow:
     registry = anchors.AnchorRegistry.default()
     for anchor_id in anchors.ANCHOR_IDS:
         registry.set_prep(anchor_id, (0.1, 0.1, 0.05, 0.05))
-    kwargs = {}
-    if clock is not None:
-        kwargs["clock"] = clock
-    return TaskFlow(
+    flow = TaskFlow(
         driver=RecordingDriver(),
         registry=registry,
         audit_path=tmp_path / "audit.log",
         state_path=tmp_path / "task_state.json",
-        **kwargs,
     )
+    if clock is not None:
+        flow.clock = clock
+    return flow
 
 
 def test_order_is_fixed() -> None:
@@ -111,7 +111,7 @@ def test_round_timeout_stops_before_next_task(tmp_path: Path) -> None:
     result = flow.run_round("2026-12-16", content_rect=(0, 60, 1280, 460))
     assert result.state == "failed"
     assert result.tasks[0].status == ST_FAILED
-    assert result.tasks[0].reason == "round_timeout"
+    assert (result.tasks[0].reason or "").startswith("round_timeout")
 
 
 def test_per_task_timeout_is_reported(tmp_path: Path) -> None:

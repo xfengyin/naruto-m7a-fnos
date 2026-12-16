@@ -15,10 +15,11 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from naruto_fnos import config
@@ -658,14 +659,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             current["simulate_fail"] = payload["simulate_fail"]
         current["updated_at"] = now_iso()
         auth.atomic_write_json(path, current)
+        enabled = str(bool(current.get("enabled"))).lower()
+        daily_at = current.get("daily_at")
+        simulate_fail = str(bool(current.get("simulate_fail"))).lower()
         append_event(
             self.ctx,
-            "schedule enabled=%s daily_at=%s simulate_fail=%s"
-            % (
-                str(bool(current.get("enabled"))).lower(),
-                current.get("daily_at"),
-                str(bool(current.get("simulate_fail"))).lower(),
-            ),
+            f"schedule enabled={enabled} daily_at={daily_at} simulate_fail={simulate_fail}",
         )
         self._send(200, current)
 

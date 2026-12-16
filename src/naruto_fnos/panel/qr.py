@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 STATE_PENDING_SCAN = "pending_scan"
 STATE_WAITING_SCAN = "waiting_scan"

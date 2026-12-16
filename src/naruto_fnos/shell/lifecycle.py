@@ -22,9 +22,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 APPNAME = "com.naruto.fnos"
 STATE_FILENAME = "install_state.json"

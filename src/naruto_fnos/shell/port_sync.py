@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+
 from naruto_fnos import config
 
 APPNAME = "com.naruto.fnos"

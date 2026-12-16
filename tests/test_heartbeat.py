@@ -5,8 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import http.client
+import json
+
 from naruto_fnos import app as app_module
 from naruto_fnos.driver.chromium import ChromiumDriver
+from naruto_fnos.panel.server import serve_in_thread
 from naruto_fnos.scheduler import runner
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 16
@@ -95,8 +99,6 @@ def test_heartbeat_hook_exception_does_not_break_scheduler(tmp_path: Path) -> No
 
 def test_task_state_shows_already_done_and_blocked_reason(tmp_path: Path) -> None:
     """面板任务页取的字段：already_done 只认当天，blocked 必须带 reason。"""
-    import json
-
     state_path = tmp_path / "data" / "task_state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(
@@ -114,9 +116,6 @@ def test_task_state_shows_already_done_and_blocked_reason(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     built = app_module.build_app(tmp_path / "data", tmp_path / "dest", driver_factory=None)
-    from naruto_fnos.panel.server import serve_in_thread
-    import http.client
-
     server, _thread = serve_in_thread(built.panel, host="127.0.0.1", port=0)
     port = int(server.server_address[1])
     try:

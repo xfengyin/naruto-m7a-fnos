@@ -188,3 +188,28 @@ PENDING NC-A1 / NC-Q1 / NC-PT1 / NC-M1 / NC-L1 / NC-SEC1（见下表）
 `NC-FLAGS` 的扫描口径修正：改为 **AST 扫描字符串常量并跳过 docstring**。原先按行子串扫描，
 把 `driver/flags.py` 模块文档里那句「不得使用 --disable-blink-features=AutomationControlled」
 误判成违规——那是**防御性说明**，不是使用。
+
+### 已知的「负控覆盖不到的」一条：启动顺序
+
+`app.build_app()` 的既定顺序是 **先装配面板上下文、再尽力启动驱动**：驱动工厂抛错或
+`launch()` 失败只写 `driver_status`/`driver_reason`，面板照常监听。这条**由 pytest 覆盖**，
+不是负控：
+
+`tests/test_app_wiring.py::test_driver_factory_failure_keeps_panel_reachable` 断言
+驱动工厂抛错时 `/api/status` 仍 200、`/api/live` 409、selfcheck 的 `driver.reason` 含
+`factory_failed`。
+
+**负控脚本不覆盖这条**（实测：把 `app.py` 改成「驱动先起且异常不外捕」后，
+`gate_negative_controls.py --strict` 仍是 `pass=25 fail=0`，只有 pytest 那条会红）。
+负控是「证明检查会红」的元检查，不负责业务顺序；这类装配顺序断言留在 pytest 里。
+若要给负控补一条，需要的是「篡改后断言必须红」的形态，属于阶段 3 之后的增强，不在当前基线内。
+
+### 两次「负控第一次撞真实实现」的口径修正（小结）
+
+| 项 | 原写法 | 问题 | 修正 |
+|---|---|---|---|
+| `NC-FLAGS` | 按行子串扫描 `src/` | 把 `driver/flags.py` 文档里「**不得**使用 …AutomationControlled」的防御性说明判成违规 | 改 **AST 扫描字符串常量并跳过 docstring** |
+| `NC-ANCHOR` | 假设接口 `click_anchor(dict, click=…, log_sink=…)` | 与真实 API 不符，实测 `TypeError` | 改真实 API `click_anchor(registry, anchor_id, driver, *, content_rect, audit_path)`；**正控走唯一合法路径** `set_prep()` → `mark_verified(stage="stage5", evidence=…)` |
+
+结论：**负控写在前、实现在后，第一次撞真实实现必然有摩擦**——这属于正常迭代，
+处理原则是「先验证红线/真实现本身对不对，再改负控」，绝不靠放宽判据让门禁变绿。

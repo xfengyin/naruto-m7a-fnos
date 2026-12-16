@@ -1198,7 +1198,9 @@ def build_unix_server(ctx: PanelContext, app_dest: Path | None = None) -> UnixPa
     try:
         server = UnixPanelServer(str(path), ctx)
     except OSError as exc:
-        raise config.PortError(config.E_PORT_BIND_PERM, f"无法创建网关 socket {path}：{exc}") from exc
+        raise config.PortError(
+            config.E_PORT_BIND_PERM, f"无法创建网关 socket {path}：{exc}"
+        ) from exc
     try:
         os.chmod(path, gateway.SOCKET_MODE)
     except OSError:

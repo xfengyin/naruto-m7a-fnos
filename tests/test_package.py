@@ -54,9 +54,10 @@ def test_driver_protocol_rejects_incomplete_impl() -> None:
     """负控：只有一半动作的实现必须不被认为是驱动，否则契约形同虚设。"""
 
     class Half:
+        def __init__(self) -> None:
+            self.target: str = ""
+
         def launch(self, target: str) -> None:
             self.target = target
-
-        target: str = ""
 
     assert not isinstance(Half(), DeviceDriver)

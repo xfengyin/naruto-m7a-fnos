@@ -290,7 +290,9 @@ def auth_mode(data_dir: Path) -> str:
     raw = read_settings_raw(data_dir)
     auth = raw.get("auth")
     value = auth.get("mode") if isinstance(auth, dict) else None
-    return value if value in AUTH_MODES else DEFAULT_AUTH_MODE
+    if isinstance(value, str) and value in AUTH_MODES:
+        return value
+    return DEFAULT_AUTH_MODE
 
 
 def set_auth_mode(data_dir: Path, mode: str) -> str:

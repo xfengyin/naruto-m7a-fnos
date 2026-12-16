@@ -8,6 +8,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from naruto_fnos.scheduler import runner
 
 
@@ -96,3 +98,38 @@ def test_state_and_completion_files_are_0600(tmp_path: Path) -> None:
     runner.run_once(tmp_path, now=at(20, 0))
     for name in ("schedule_state.json", "completions.json", "task_state.json"):
         assert (tmp_path / name).stat().st_mode & 0o777 == 0o600, name
+
+
+def test_capacity_pruning_deletes_screenshots_before_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """超限先删旧截图、再删旧日志（群目标里的清理顺序）。"""
+    paths = runner.Paths(tmp_path)
+    runner.ensure_dirs(paths)
+    shot = paths.screenshots / "old-shot.png"
+    shot.write_bytes(b"x" * 1000)
+    log = paths.logs / "scheduler.log"
+    log.write_text("y" * 1000, encoding="utf-8")
+
+    monkeypatch.setattr(runner, "TOTAL_LIMIT_BYTES", 1200)
+    removed = runner.prune_retention(paths, now_ts=time.time())
+
+    assert "old-shot.png" in removed, "先删截图"
+    assert log.exists(), "删完截图已回到上限内，日志应保留"
+
+
+def test_capacity_pruning_falls_back_to_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = runner.Paths(tmp_path)
+    runner.ensure_dirs(paths)
+    old_log = paths.logs / "very-old.log"
+    old_log.write_text("z" * 5000, encoding="utf-8")
+    fresh = paths.logs / "scheduler.log"
+    fresh.write_text("ok\n", encoding="utf-8")
+
+    monkeypatch.setattr(runner, "TOTAL_LIMIT_BYTES", 3000)
+    removed = runner.prune_retention(paths, now_ts=time.time())
+
+    assert "very-old.log" in removed, "截图删完仍超限时才动日志，且从最旧开始"
+    assert fresh.exists()

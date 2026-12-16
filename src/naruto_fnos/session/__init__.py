@@ -1,7 +1,31 @@
-"""会话层（占位）。
+"""会话层：START 层与火影层各自独立判态（不设合并字段）。"""
 
-职责：管理两层会话 —— START 登录态与火影游戏层登录态，分别持久化、分别判定过期。
-账号密码、验证码一律不落盘；登录一律由用户人工扫码完成。
-"""
+from __future__ import annotations
 
-__all__: list[str] = []
+from naruto_fnos.session.layers import (
+    LAYER_GAME,
+    LAYER_START,
+    REASONS,
+    STATES,
+    LayerStatus,
+    SessionManager,
+    blocked,
+    expired,
+    ready,
+    signed_out,
+    unknown,
+)
+
+__all__ = [
+    "LAYER_GAME",
+    "LAYER_START",
+    "REASONS",
+    "STATES",
+    "LayerStatus",
+    "SessionManager",
+    "blocked",
+    "expired",
+    "ready",
+    "signed_out",
+    "unknown",
+]

@@ -157,7 +157,7 @@ def prune_retention(paths: Paths, *, now_ts: float | None = None) -> list[str]:
                 continue
 
     files: list[tuple[float, int, Path]] = []
-    for base, _days in rules:
+    for base in (paths.screenshots, paths.logs):
         if not base.is_dir():
             continue
         for path in base.iterdir():
@@ -171,16 +171,20 @@ def prune_retention(paths: Paths, *, now_ts: float | None = None) -> list[str]:
 
     total = sum(item[1] for item in files)
     if total > TOTAL_LIMIT_BYTES:
-        files.sort(key=lambda item: item[0])
-        for _mtime, size, path in files:
-            if total <= TOTAL_LIMIT_BYTES:
-                break
-            try:
-                path.unlink()
-                removed.append(path.name)
-                total -= size
-            except OSError:
-                continue
+        # 超限时先删旧截图、再删旧日志（同一目录内按 mtime 从旧到新）。
+        for base in (paths.screenshots, paths.logs):
+            candidates = sorted(
+                (item for item in files if item[2].parent == base), key=lambda item: item[0]
+            )
+            for _mtime, size, path in candidates:
+                if total <= TOTAL_LIMIT_BYTES:
+                    break
+                try:
+                    path.unlink()
+                    removed.append(path.name)
+                    total -= size
+                except OSError:
+                    continue
     return removed
 
 

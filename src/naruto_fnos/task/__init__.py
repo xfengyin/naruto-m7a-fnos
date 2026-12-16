@@ -1,7 +1,25 @@
-"""任务层（占位）。
+"""任务层：锚点注册表与三任务顺序执行器。"""
 
-职责：三个纯领取任务 —— 邮箱、活跃宝箱、月签到/一乐拉面，固定顺序执行。
-不做战斗、PVP、商店、交易、充值、抽卡、兑换码文本输入、多账号、自动登录。
-"""
+from __future__ import annotations
 
-__all__: list[str] = []
+from naruto_fnos.task.anchors import (
+    ANCHOR_IDS,
+    Anchor,
+    AnchorError,
+    AnchorRegistry,
+    UnverifiedAnchor,
+    click_anchor,
+)
+from naruto_fnos.task.flow import TASK_ORDER, RoundResult, TaskFlow
+
+__all__ = [
+    "ANCHOR_IDS",
+    "Anchor",
+    "AnchorError",
+    "AnchorRegistry",
+    "RoundResult",
+    "TASK_ORDER",
+    "TaskFlow",
+    "UnverifiedAnchor",
+    "click_anchor",
+]

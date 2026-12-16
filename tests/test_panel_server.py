@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from naruto_fnos import config
+from naruto_fnos import config, gateway
 from naruto_fnos.panel.server import PanelContext, PanelServer, build_context, serve_in_thread
 
 
@@ -132,7 +132,7 @@ def test_config_reports_port_contract(panel: tuple[PanelContext, PanelServer]) -
     assert panel_info["entry_mode"] == "socket"
     assert panel_info["min_port"] == config.MIN_PORT
     assert 8090 in panel_info["reserved_ports"]
-    assert body["base_path"] == ""
+    assert body["base_path"] == gateway.GATEWAY_PREFIX
 
 
 def test_config_port_is_read_only_in_port_entry_mode(

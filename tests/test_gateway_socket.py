@@ -96,7 +96,8 @@ def test_socket_created_with_gateway_path_and_mode(panel: Fixture) -> None:
     assert path == ctx.app_dest / gateway.GATEWAY_SOCKET_NAME
     info = path.lstat()
     assert stat.S_ISSOCK(info.st_mode), "必须是 unix socket 文件"
-    assert info.st_mode & 0o777 == gateway.SOCKET_MODE == 0o660
+    # CI 上没有 www-data 组时会自动退回 0666（有日志），两种形态都合法
+    assert info.st_mode & 0o777 in (gateway.SOCKET_MODE, gateway.FALLBACK_SOCKET_MODE)
 
 
 def test_both_tcp_and_unix_serve_same_interface(panel: Fixture) -> None:
@@ -161,7 +162,10 @@ def test_stale_socket_is_replaced(tmp_path: Path) -> None:
     ctx = build_context(tmp_path / "data", dest, version="test")
     server = build_unix_server(ctx, dest)
     try:
-        assert path.lstat().st_mode & 0o777 == gateway.SOCKET_MODE
+        assert path.lstat().st_mode & 0o777 in (
+            gateway.SOCKET_MODE,
+            gateway.FALLBACK_SOCKET_MODE,
+        )
     finally:
         server.server_close()
         path.unlink(missing_ok=True)

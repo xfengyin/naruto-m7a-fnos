@@ -277,6 +277,35 @@ class PanelHandler(BaseHTTPRequestHandler):
             return stripped or "/"
         return raw
 
+    def _redirect_entry_without_slash(self) -> bool:
+        """入口精确无尾斜杠（GET/HEAD）→ 301 补斜杠，避免相对资源解析错位。
+
+        用户经 FNOS 网关打开 `/app/com.naruto.fnos`（不带结尾斜杠）时，页面 200 返回
+        但 `index.html` 的相对路径 `assets/app.js` 会被解析到 `/app/assets/…` → 404 白屏。
+        这里只对**精确等于** GATEWAY_PREFIX 的 GET/HEAD 发 301 到带斜杠版本（保留 query）；
+        带尾斜杠、其它路径、非 GET/HEAD 一律不动，CSRF/认证等安全语义不变。
+        """
+        parsed = urlparse(self.path)
+        if parsed.path != gateway.GATEWAY_PREFIX:
+            return False
+        target = gateway.GATEWAY_PREFIX + "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        self.send_response(301)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        return True
+
+    def do_HEAD(self) -> None:
+        """HEAD：入口无尾斜杠同样 301；其它路径维持默认 501（行为不变）。"""
+        if self._redirect_entry_without_slash():
+            return
+        self.send_error(501, "HEAD 不支持")
+
     def _send(
         self,
         status: int,
@@ -426,6 +455,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        if self._redirect_entry_without_slash():
+            return
         parsed = urlparse(self.path)
         path = self._normalized_path()
         ctx = self.ctx

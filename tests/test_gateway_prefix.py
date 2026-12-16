@@ -70,13 +70,56 @@ def post(
         return response.status, raw
 
 
-@pytest.mark.parametrize("suffix", ["", "/", "/index.html"])
+@pytest.mark.parametrize("suffix", ["/", "/index.html"])
 def test_root_works_with_and_without_prefix(
     panel: tuple[PanelContext, int, Path, Any, Any], suffix: str
 ) -> None:
     _ctx, port, _path, _tcp, _unix = panel
     assert get(port, "/" + suffix.lstrip("/"))[0] in (200, 401)
     assert get(port, PREFIX + suffix)[0] in (200, 401)
+
+
+def test_exact_prefix_without_slash_redirects_301(
+    panel: tuple[PanelContext, int, Path, Any, Any],
+) -> None:
+    """入口不带结尾斜杠（用户经网关点开 `/app/com.naruto.fnos`）必须 301 补斜杠。"""
+    _ctx, port, _path, _tcp, _unix = panel
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", PREFIX)
+    response = conn.getresponse()
+    location = response.getheader("Location")
+    body = response.read()
+    conn.close()
+    assert response.status == 301, "无尾斜杠入口必须 301"
+    assert location == PREFIX + "/", "Location 必须是带尾斜杠的入口"
+    assert body == b""
+
+
+def test_exact_prefix_redirect_preserves_query(
+    panel: tuple[PanelContext, int, Path, Any, Any],
+) -> None:
+    _ctx, port, _path, _tcp, _unix = panel
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", PREFIX + "?lang=zh")
+    response = conn.getresponse()
+    assert response.status == 301
+    assert response.getheader("Location") == PREFIX + "/?lang=zh", "query 必须保留"
+    conn.close()
+
+
+def test_other_paths_not_redirected(
+    panel: tuple[PanelContext, int, Path, Any, Any],
+) -> None:
+    """非精确入口不动：带尾斜杠、静态资源、API 均不 301。"""
+    _ctx, port, _path, _tcp, _unix = panel
+    for path in (PREFIX + "/", PREFIX + "/index.html", PREFIX + "/api/config", "/", "/api/status"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", path)
+        response = conn.getresponse()
+        status = response.status
+        response.read()
+        conn.close()
+        assert status in (200, 401), f"{path} 不应被 301（实际 {status}）"
 
 
 def test_assets_work_with_prefix(panel: tuple[PanelContext, int, Path, Any, Any]) -> None:

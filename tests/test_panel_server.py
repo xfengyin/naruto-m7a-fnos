@@ -38,7 +38,7 @@ def request(
     cookie: str | None = None,
 ) -> tuple[int, dict[str, Any] | Any, dict[str, str]]:
     conn = http.client.HTTPConnection("127.0.0.1", int(server.server_address[1]), timeout=5)
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-Naruto-Request": "1"}
     if cookie:
         headers["Cookie"] = cookie
     payload = json.dumps(body).encode("utf-8") if body is not None else None

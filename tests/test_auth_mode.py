@@ -15,10 +15,10 @@ from typing import Any
 import pytest
 
 from naruto_fnos import config
+from naruto_fnos.panel import guards
 from naruto_fnos.panel.server import (
     PanelContext,
     PanelServer,
-    auth_required,
     auth_warning,
     build_context,
     serve_in_thread,
@@ -51,19 +51,30 @@ def get(server: PanelServer, path: str, headers: dict[str, str] | None = None) -
 
 
 @pytest.mark.parametrize(
-    ("mode", "ip", "forwarded", "expected"),
+    ("client_ip", "headers", "host", "expected"),
     [
-        (config.AUTH_MODE_OFF, "127.0.0.1", None, False),
-        (config.AUTH_MODE_OFF, "192.168.31.9", "203.0.113.7", False),
-        (config.AUTH_MODE_LOCAL_ONLY, "127.0.0.1", None, False),
-        (config.AUTH_MODE_LOCAL_ONLY, "127.0.0.1", "203.0.113.7", True),
-        (config.AUTH_MODE_LOCAL_ONLY, "192.168.31.9", None, True),
-        (config.AUTH_MODE_ALWAYS, "127.0.0.1", None, True),
-        (config.AUTH_MODE_ALWAYS, "192.168.31.9", None, True),
+        ("127.0.0.1", {}, "127.0.0.1:18765", True),
+        ("::ffff:127.0.0.1", {}, "127.0.0.1:18765", True),
+        ("127.0.0.1", {"x-forwarded-for": "203.0.113.7"}, "127.0.0.1:18765", False),
+        ("127.0.0.1", {}, "192.168.31.101:18765", False),
+        ("127.0.0.1", {}, "127.0.0.1:18766", False),
+        ("192.168.31.9", {}, "127.0.0.1:18765", False),
+        ("127.0.0.1", {"origin": "https://evil.example"}, "127.0.0.1:18765", False),
+        ("127.0.0.1", {"origin": "http://127.0.0.1:18765"}, "127.0.0.1:18765", True),
     ],
 )
-def test_auth_required_matrix(mode: str, ip: str, forwarded: str | None, expected: bool) -> None:
-    assert auth_required(mode, ip, forwarded) is expected
+def test_is_local_direct_matrix(
+    client_ip: str, headers: dict[str, str], host: str, expected: bool
+) -> None:
+    assert (
+        guards.is_local_direct(
+            client_ip=client_ip,
+            headers=headers,
+            host_header=host,
+            running_port=18765,
+        )
+        is expected
+    )
 
 
 def test_default_mode_is_off(tmp_path: Path) -> None:

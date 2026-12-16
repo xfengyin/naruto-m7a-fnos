@@ -15,12 +15,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "panel" / "dev" / "reserved_ports.generated.json"
 
 
-def payload() -> dict[str, object]:
+def payload() -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "src"))
     from naruto_fnos import config
 
@@ -58,8 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     FIXTURE.parent.mkdir(parents=True, exist_ok=True)
     FIXTURE.write_text(text, encoding="utf-8")
     FIXTURE.chmod(0o644)
-    ports = payload()["reserved_ports"]
-    print(f"WROTE {FIXTURE} ({len(ports)} ports)")
+    count = len(payload()["reserved_ports"])
+    print(f"WROTE {FIXTURE} ({count} ports)")
     return 0
 
 

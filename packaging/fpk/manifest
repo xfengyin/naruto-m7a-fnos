@@ -17,4 +17,4 @@ desktop_uidir         = ui
 desktop_applaunchname = com.naruto.fnos.Application
 checkport             = false
 ctl_stop              = true
-changelog             = 0.1.2：面板补 unix socket 监听（FNOS 网关入口 panel.sock，0660）并把网关来的请求一律判为非本机直连；修 0.1.1 遗留的调用路径；联调修正两处错误码处理。0.1.1：修安装失败（生命周期脚本模块根写死 $APPDEST/app）。0.1.0：骨架首包。
+changelog             = 0.1.3：修入口打不开——网关前缀归一化（/app/com.naruto.fnos 带不带前缀都可服务，base_path 回填前缀）；socket 属组改为 www-data（0660，平台反代身份，与 cn.scnet.client 同形）；/api/run 装配执行器（未就绪改 503 executor_unavailable，busy 只留真并发）；确认码错码改 403 confirm_code_invalid。0.1.2：unix socket 监听；0.1.1：修安装回调路径；0.1.0：骨架首包。

@@ -116,7 +116,9 @@ def test_csrf_still_enforced_with_prefix(panel: tuple[PanelContext, int, Path, A
     assert body["error"]["code"] == "missing_request_header", "剥前缀不能顺手放宽 CSRF"
 
 
-def test_prefixed_unix_request_is_not_local_direct(panel: tuple[PanelContext, int, Path, Any, Any]) -> None:
+def test_prefixed_unix_request_is_not_local_direct(
+    panel: tuple[PanelContext, int, Path, Any, Any],
+) -> None:
     _ctx, _port, path, _tcp, _unix = panel
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(str(path))

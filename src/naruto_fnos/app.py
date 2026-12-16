@@ -87,7 +87,11 @@ def build_app(
                 app.driver_status = STATUS_NOT_READY
                 app.driver_reason = f"launch_failed: {type(exc).__name__}: {exc}"
 
-    clicker: ClickTarget = app.driver if app.driver is not None else _NoDriver()
+    clicker: ClickTarget
+    if app.driver is not None:
+        clicker = app.driver
+    else:
+        clicker = _NoDriver()
     flow = TaskFlow(
         driver=clicker,
         registry=app.registry,

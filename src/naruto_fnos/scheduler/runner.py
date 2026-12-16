@@ -49,6 +49,7 @@ def is_protected(path: Path) -> bool:
     """审计日志、状态文件与 secret 永不参与清理。"""
     return path.name in PROTECTED_NAMES or path.name.startswith("anchor-audit")
 
+
 OUTCOME_SKIPPED_BUSY = "busy"
 OUTCOME_IDLE = "idle"
 OUTCOME_NOT_TIME = "not_time"

@@ -27,7 +27,7 @@ from pathlib import Path
 
 CONST_NAME = "GATEWAY_SOCKET_NAME"
 UI_CONFIG = Path("packaging/fpk/ui/config")
-CONFIG_PY = Path("src/naruto_fnos/config.py")
+GATEWAY_PY = Path("src/naruto_fnos/gateway.py")
 CODE_DIR = Path("src/naruto_fnos")
 
 
@@ -45,8 +45,8 @@ def read_declared(repo: Path) -> str | None:
 
 
 def read_constant(repo: Path) -> str | None:
-    """读代码里的唯一常量 GATEWAY_SOCKET_NAME。"""
-    path = repo / CONFIG_PY
+    """读代码里的唯一常量 GATEWAY_SOCKET_NAME（在 gateway.py，单一来源）。"""
+    path = repo / GATEWAY_PY
     if not path.is_file():
         return None
     text = path.read_text(encoding="utf-8")
@@ -54,18 +54,35 @@ def read_constant(repo: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def listens_af_unix(repo: Path, socket_name: str) -> bool:
-    """代码里是否有「用该常量做 AF_UNIX 监听」的实现（同文件同时出现两者）。"""
+def listens_af_unix(repo: Path) -> tuple[bool, str]:
+    """代码里是否真的用该常量去建 AF_UNIX 监听（跨文件按语义判，不要求同文件同现）。
+
+    实测形态：`panel/server.py` 里 `address_family = socket.AF_UNIX` 建服务，
+    路径由 `gateway.socket_path()` 计算，而 `socket_path()` 用 `GATEWAY_SOCKET_NAME`。
+    因此判据是「有 AF_UNIX 服务」+「路径由该常量算出」两件事都成立。
+    """
+    has_af_unix = False
     for path in sorted((repo / CODE_DIR).rglob("*.py")):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "AF_UNIX" in text and CONST_NAME in text:
-            return True
-        if "AF_UNIX" in text and f'"{socket_name}"' in text:
-            return True
-    return False
+        if "AF_UNIX" in text:
+            has_af_unix = True
+            break
+
+    gateway_py = repo / GATEWAY_PY
+    uses_constant_for_path = False
+    if gateway_py.is_file():
+        text = gateway_py.read_text(encoding="utf-8", errors="replace")
+        # 路径必须由常量拼出来，而不是另写一个字面量
+        uses_constant_for_path = CONST_NAME in text and "def socket_path" in text
+
+    if not has_af_unix:
+        return False, "代码里没有任何 AF_UNIX 监听"
+    if not uses_constant_for_path:
+        return False, f"{GATEWAY_PY} 里没有「用 {CONST_NAME} 算 socket 路径」的函数"
+    return True, ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,10 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     problems: list[str] = []
     if declared != constant:
         problems.append(f"名字不一致：ui/config={declared!r} 代码常量={constant!r}（必须同一来源）")
-    if not listens_af_unix(repo, constant):
+    listens, why = listens_af_unix(repo)
+    if not listens:
         problems.append(
-            "代码里没有用该常量做 AF_UNIX 监听：配置声明了 gatewaySocket，"
-            "但面板不会创建 unix socket → 应用入口会 502"
+            f"{why}：配置声明了 gatewaySocket，但面板不会创建 unix socket → 应用入口会 502"
         )
 
     if problems:

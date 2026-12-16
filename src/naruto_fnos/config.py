@@ -30,12 +30,6 @@ MAX_PORT = 65535
 # 面板只绑回环地址；远程访问经 FNOS 应用入口（socket 网关或端口映射）。
 PANEL_HOST = "127.0.0.1"
 
-# FNOS 统一网关用的 unix socket 文件名 —— **唯一来源**。
-# packaging/fpk/ui/config 的 gatewaySocket 必须与它逐字相等，面板也必须用这个常量
-# 去 bind。两处手写就会漂移：2026-12-16 的真事故是「ui/config 写了 panel.sock，
-# 代码根本没建 socket」，包装得上但入口 502。CI 的 scripts/check_gateway_socket.py 管这条。
-GATEWAY_SOCKET_NAME = "panel.sock"
-
 ENTRY_MODE_SOCKET = "socket"
 ENTRY_MODE_PORT = "port"
 

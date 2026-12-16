@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from naruto_fnos.panel.server import PanelContext, PanelServer, build_context, s
 
 
 @pytest.fixture()
-def panel(tmp_path: Path) -> tuple[PanelContext, PanelServer]:
+def panel(tmp_path: Path) -> Iterator[tuple[PanelContext, PanelServer]]:
     ctx = build_context(tmp_path / "data", tmp_path / "dest", version="0.1.0-test")
     server, _thread = serve_in_thread(ctx)
     try:

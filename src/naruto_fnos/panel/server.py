@@ -558,7 +558,7 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _qr_payload(self) -> dict[str, Any]:
         snapshot = self.ctx.qr.snapshot()
         payload = snapshot.as_dict()
-        remaining = int(payload.get("remaining_seconds") or 0)
+        remaining = snapshot.remaining_seconds
         payload["expires_at"] = None if remaining <= 0 else (self._now_plus(remaining))
         return payload
 
@@ -678,7 +678,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._error(429, config.E_REFRESH_RATE_LIMITED, str(exc))
             return
         payload = snapshot.as_dict()
-        payload["expires_at"] = self._now_plus(int(payload.get("remaining_seconds") or 0))
+        payload["expires_at"] = self._now_plus(snapshot.remaining_seconds)
         self._send(200, payload)
 
 

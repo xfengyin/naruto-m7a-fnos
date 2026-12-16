@@ -19,8 +19,10 @@ T0 = "2026-12-16T10:00:00+08:00"
 T1 = "2026-12-16T11:00:00+08:00"
 
 
-def read_state(data_dir: Path) -> dict:
-    return json.loads((data_dir / "install_state.json").read_text(encoding="utf-8"))
+def read_state(data_dir: Path) -> dict[str, object]:
+    raw = json.loads((data_dir / "install_state.json").read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    return raw
 
 
 def test_fresh_install_writes_base_state(tmp_path: Path) -> None:

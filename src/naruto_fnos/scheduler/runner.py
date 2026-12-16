@@ -40,7 +40,9 @@ OUTCOME_BLOCKED = "blocked"
 def default_data_dir() -> Path:
     """数据目录：优先环境变量，便于测试与 FPK 环境注入。"""
     return Path(
-        os.environ.get("NARUTO_DATA_DIR") or os.environ.get("TRIM_PKGVAR") or f"/vol1/@appdata/{APPNAME}"
+        os.environ.get("NARUTO_DATA_DIR")
+        or os.environ.get("TRIM_PKGVAR")
+        or f"/vol1/@appdata/{APPNAME}"
     )
 
 
@@ -191,7 +193,9 @@ def run_once(
     paths = Paths(data_dir or default_data_dir())
     ensure_dirs(paths)
 
-    moment = now if now is not None else (clock() if clock is not None else datetime.now().astimezone())
+    moment = (
+        now if now is not None else (clock() if clock is not None else datetime.now().astimezone())
+    )
     stamp = moment.isoformat(timespec="seconds")
     append_line(paths.heartbeat, f"{stamp} tick")
 
@@ -238,7 +242,9 @@ def run_once(
                 "reason": "simulate_fail (failure injection; no completion record)",
             }
             write_json(paths.task_state, task_state)
-            state.update({"last_run_date": today, "last_status": OUTCOME_BLOCKED, "last_finished_at": stamp})
+            state.update(
+                {"last_run_date": today, "last_status": OUTCOME_BLOCKED, "last_finished_at": stamp}
+            )
             write_json(paths.state, state)
             append_line(
                 paths.run_log,
@@ -270,7 +276,9 @@ def run_once(
         )
         write_json(paths.completions, completions)
 
-        state.update({"last_run_date": today, "last_status": OUTCOME_DONE, "last_finished_at": stamp})
+        state.update(
+            {"last_run_date": today, "last_status": OUTCOME_DONE, "last_finished_at": stamp}
+        )
         write_json(paths.state, state)
         append_line(
             paths.run_log,

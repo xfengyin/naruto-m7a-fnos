@@ -53,14 +53,18 @@ def now_iso() -> str:
 def resolve_data_dir() -> Path:
     """数据目录：优先环境变量，便于测试与 FPK 注入。"""
     return Path(
-        os.environ.get("NARUTO_DATA_DIR") or os.environ.get("TRIM_PKGVAR") or f"/vol1/@appdata/{APPNAME}"
+        os.environ.get("NARUTO_DATA_DIR")
+        or os.environ.get("TRIM_PKGVAR")
+        or f"/vol1/@appdata/{APPNAME}"
     )
 
 
 def resolve_app_dest() -> Path:
     """应用安装目录（含 VERSION 与 panel/web 静态资源）。"""
     return Path(
-        os.environ.get("NARUTO_APP_DEST") or os.environ.get("TRIM_APPDEST") or f"/vol1/@appcenter/{APPNAME}"
+        os.environ.get("NARUTO_APP_DEST")
+        or os.environ.get("TRIM_APPDEST")
+        or f"/vol1/@appcenter/{APPNAME}"
     )
 
 
@@ -554,9 +558,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         snapshot = self.ctx.qr.snapshot()
         payload = snapshot.as_dict()
         remaining = int(payload.get("remaining_seconds") or 0)
-        payload["expires_at"] = (
-            None if remaining <= 0 else (self._now_plus(remaining))
-        )
+        payload["expires_at"] = None if remaining <= 0 else (self._now_plus(remaining))
         return payload
 
     def _now_plus(self, seconds: int) -> str:
@@ -691,12 +693,7 @@ def _is_hhmm(value: str) -> bool:
 
 def _escape(text: str) -> str:
     """HTML 转义（初始密码只在这里出现一次）。"""
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def login_html(initial_password: str | None) -> str:
@@ -735,8 +732,8 @@ def dashboard_html() -> str:
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         "<title>火影日常小助手</title></head><body>"
         "<h2>火影日常小助手</h2><p>面板已启动；静态界面资源缺失时显示此页。</p>"
-        "<p><button onclick=\"load()\">刷新状态</button> "
-        "<button onclick=\"logout()\">退出登录</button></p><pre id=\"out\">读取中…</pre>"
+        '<p><button onclick="load()">刷新状态</button> '
+        '<button onclick="logout()">退出登录</button></p><pre id="out">读取中…</pre>'
         "<script>async function load(){const r=await fetch('/api/status');"
         "document.getElementById('out').textContent=r.ok?JSON.stringify(await r.json(),null,2):'会话已失效';}"
         "async function logout(){await fetch('/api/auth/logout',{method:'POST'});location.reload();}"
@@ -787,7 +784,9 @@ def build_server(
     try:
         server = PanelServer((bind_host, bind_port), ctx)
     except PermissionError as exc:
-        raise config.PortError(config.E_PORT_BIND_PERM, f"没有权限绑定 {bind_host}:{bind_port}") from exc
+        raise config.PortError(
+            config.E_PORT_BIND_PERM, f"没有权限绑定 {bind_host}:{bind_port}"
+        ) from exc
     except OSError as exc:
         raise config.PortError(
             config.E_PORT_IN_USE, f"端口 {bind_port} 已被占用，请换一个；不会自动改端口"

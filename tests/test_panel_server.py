@@ -89,7 +89,15 @@ def test_startup_hardens_preexisting_0700_secrets(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["/api/status", "/api/config", "/api/session", "/api/tasks", "/api/qr", "/api/live", "/api/logs"],
+    [
+        "/api/status",
+        "/api/config",
+        "/api/session",
+        "/api/tasks",
+        "/api/qr",
+        "/api/live",
+        "/api/logs",
+    ],
 )
 def test_api_requires_auth(panel: tuple[PanelContext, PanelServer], path: str) -> None:
     _ctx, server = panel
@@ -100,7 +108,9 @@ def test_api_requires_auth(panel: tuple[PanelContext, PanelServer], path: str) -
 
 def test_wrong_password_is_rejected(panel: tuple[PanelContext, PanelServer]) -> None:
     _ctx, server = panel
-    status, body, headers = request(server, "POST", "/api/auth/login", body={"password": "wrong-pass"})
+    status, body, headers = request(
+        server, "POST", "/api/auth/login", body={"password": "wrong-pass"}
+    )
     assert status == 401
     assert body["error"]["code"] == "invalid_credentials"
     assert "set-cookie" not in headers
@@ -122,7 +132,9 @@ def test_config_reports_port_contract(panel: tuple[PanelContext, PanelServer]) -
     assert body["base_path"] == ""
 
 
-def test_config_port_is_read_only_in_port_entry_mode(panel: tuple[PanelContext, PanelServer]) -> None:
+def test_config_port_is_read_only_in_port_entry_mode(
+    panel: tuple[PanelContext, PanelServer],
+) -> None:
     ctx, server = panel
     cookie = login(panel)
     config.ensure_entry_mode(ctx.data_dir, config.ENTRY_MODE_PORT)
@@ -164,7 +176,9 @@ def test_put_port_rejects_reserved_and_in_use(panel: tuple[PanelContext, PanelSe
     assert config.load_panel_config(ctx.data_dir).port == config.DEFAULT_PORT
 
 
-def test_put_port_writes_settings_and_flags_restart(panel: tuple[PanelContext, PanelServer]) -> None:
+def test_put_port_writes_settings_and_flags_restart(
+    panel: tuple[PanelContext, PanelServer],
+) -> None:
     ctx, server = panel
     cookie = login(panel)
 
@@ -239,11 +253,13 @@ def test_initial_password_is_shown_once(panel: tuple[PanelContext, PanelServer])
     ctx, server = panel
     status, body, _headers = request(server, "GET", "/")
     assert status == 401
-    assert "首次启动初始密码" in body
+    first = body.decode("utf-8") if isinstance(body, bytes) else body
+    assert "首次启动初始密码" in first
 
     status, body, _headers = request(server, "GET", "/")
     assert status == 401
-    assert "首次启动初始密码" not in body
+    second = body.decode("utf-8") if isinstance(body, bytes) else body
+    assert "首次启动初始密码" not in second
     assert (ctx.data_dir / "initial_password.txt").exists(), "只隐藏展示，不删除文件"
 
 

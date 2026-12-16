@@ -94,7 +94,8 @@ class QrTracker:
         with self._lock:
             self._state = STATE_PENDING_SCAN
             self._issued_at = self._clock()
-            self._last_refresh = self._issued_at
+            # 首次展示不算一次「换码」，不参与节流判定。
+            self._last_refresh = 0.0
             return self._snapshot()
 
     def mark_scanned(self) -> QrSnapshot:

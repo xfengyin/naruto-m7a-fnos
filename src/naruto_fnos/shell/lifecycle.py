@@ -145,7 +145,9 @@ def install(
         mode = MODE_FRESH
     elif old_version == version and "uninstalled_at" not in state:
         # 同一活动安装的重复回调：不能覆盖快照，也不能重置 installed_at。
-        state.update(base_state(appname, version, str(state.get("installed_at") or stamp), data_dir))
+        state.update(
+            base_state(appname, version, str(state.get("installed_at") or stamp), data_dir)
+        )
         for field in LEGACY_FIELDS:
             state.pop(field, None)
         mode = MODE_REPEAT
@@ -273,9 +275,15 @@ def append_log(data_dir: Path, line: str) -> None:
 
 def resolve_paths() -> tuple[Path, Path]:
     """从平台环境变量解析数据目录与应用目录。"""
-    data = Path(os.environ.get("NARUTO_DATA_DIR") or os.environ.get("TRIM_PKGVAR") or f"/vol1/@appdata/{APPNAME}")
+    data = Path(
+        os.environ.get("NARUTO_DATA_DIR")
+        or os.environ.get("TRIM_PKGVAR")
+        or f"/vol1/@appdata/{APPNAME}"
+    )
     dest = Path(
-        os.environ.get("NARUTO_APP_DEST") or os.environ.get("TRIM_APPDEST") or f"/vol1/@appcenter/{APPNAME}"
+        os.environ.get("NARUTO_APP_DEST")
+        or os.environ.get("TRIM_APPDEST")
+        or f"/vol1/@appcenter/{APPNAME}"
     )
     return data, dest
 

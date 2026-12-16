@@ -864,9 +864,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            verdict, result = executor.run(
-                self._today(), content_rect=frame.frame_rect
-            )
+            verdict, result = executor.run(self._today(), content_rect=frame.frame_rect)
             tasks: dict[str, Any] = {}
             state = verdict
             reason: str | None = None

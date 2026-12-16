@@ -239,21 +239,28 @@
 
 ```python
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-PROXY_HEADERS = ("x-forwarded-for","x-real-ip","forwarded","x-forwarded-host",
-                 "x-forwarded-prefix","cf-connecting-ip")
+PROXY_HEADERS = (
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "x-forwarded-host",
+    "x-forwarded-prefix",
+    "cf-connecting-ip",
+)
+
 
 def is_local_direct(req) -> bool:
-    if req.transport == "unix":                       # 1
+    if req.transport == "unix":  # 1
         return False
     try:
-        ip = ipaddress.ip_address(req.remote_addr)    # 2（含 ::ffff: 归一）
+        ip = ipaddress.ip_address(req.remote_addr)  # 2（含 ::ffff: 归一）
     except ValueError:
         return False
     if not ip.is_loopback:
         return False
     if any(h in req.headers for h in PROXY_HEADERS):  # 3
         return False
-    host, _, port = req.headers.get("host","").rpartition(":")   # 4
+    host, _, port = req.headers.get("host", "").rpartition(":")  # 4
     if host.strip("[]") not in LOOPBACK or port != str(cfg.running_port):
         return False
     origin = req.headers.get("origin")
@@ -261,11 +268,15 @@ def is_local_direct(req) -> bool:
         return False
     return True
 
+
 def require_auth(req):
     m = cfg.auth_mode
-    if m == "off":                     return            # 免密
-    if m == "local_only" and is_local_direct(req): return
-    if req.session_valid():            return
+    if m == "off":
+        return  # 免密
+    if m == "local_only" and is_local_direct(req):
+        return
+    if req.session_valid():
+        return
     raise Http401("unauthorized")
 ```
 

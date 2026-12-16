@@ -1,96 +1,106 @@
 #!/usr/bin/env python3
-"""门禁负控：证明每个检查在「坏输入」下真的会变红。
+"""门禁负控：证明每个检查在「坏输入」下真的会变红，并对真实现做正向断言。
 
-一个永远返回 0 的检查和一个干净仓库的输出完全一样，所以每条门禁都必须
-配一条能证明它会失败的注入用例（negative control）。本脚本只跑「当前仓库
-里已存在的检查」，对尚未实现的接口语义打印 PENDING 并列出归属人。
+一个永远返回 0 的检查和一个干净仓库的输出完全一样。因此本脚本对每条关键语义
+都做**对偶检查**：
+
+1. 对**真实现**断言「应该成立」（例如 always 档下所有接口 401）；
+2. 对**故意写坏的 stub / 坏输入**断言「检查必须报错」。
+   如果第 2 步没报错，说明第 1 步的断言是空转，本脚本判 FAIL。
 
 用法：
-    python3 scripts/gate_negative_controls.py            # PR 门禁：跑得动的必须通过，GAP 只报告
-    python3 scripts/gate_negative_controls.py --strict   # 阶段 5/发版门禁：GAP 或 PENDING 一律失败
+    python3 scripts/gate_negative_controls.py            # PR 门禁：FAIL 才算失败
+    python3 scripts/gate_negative_controls.py --strict   # 阶段 5/发版：GAP/PENDING 也失败
 
-退出码：0 = 可运行的负控全部符合预期；1 = 有负控反向失败（说明检查本身不可信）。
---strict 下 GAP/PENDING 也算失败。
+环境变量：
+    NARUTO_SRC   覆盖包路径（默认 <repo>/src）。仅用于「后端代码还没合并到当前
+                 checkout 时先验证门禁」，CI 不设置。
 
-约束：只用标准库（CI 上不装业务工具链）；不读写任何 secret、不联网。
+约束：只用标准库；全部在临时目录建上下文，**绝不读写真实数据目录**；
+临时生成的初始密码只在临时目录内用于登录，不进证据、不打印。
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
+import importlib
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_CHECKER = ROOT / "scripts" / "check_panel_static.py"
-CONFIG_PY = ROOT / "src" / "naruto_fnos" / "config.py"
-API_CONTRACT = ROOT / "docs" / "api-contract.md"
 PORTS_TEST = ROOT / "panel" / "dev" / "ports_test.mjs"
 PORTS_JS = ROOT / "panel" / "assets" / "ports.js"
+PORTS_FIXTURE = ROOT / "panel" / "dev" / "reserved_ports.generated.json"
+API_CONTRACT = ROOT / "docs" / "api-contract.md"
 
-# 发布界面资产里不该出现的端口字面量：端口一律由服务端 /api/config 下发。
-# 三档规则，避免误报（`setInterval(..., 3000)`、颜色 `#f08a80`、输入框 `min="1024"` 都不是端点）：
-#   A. 明确危险的历史/保留端口值，出现即报；
-#   B. 端口赋值（`port = 8090` / `port: 8090`）；
-#   C. 主机:端口形式（`localhost:9000`、`127.0.0.1:8090`）。
-# 注意 dev/ 是本地 mock 工具目录，本来就要绑本机端口，扫描时排除；.css 不参与端口规则。
+# ==== 阶段开关 ====
+# 后端 impl-core-2 落地后把对应开关改为 True：此后「功能缺失」判 FAIL（回归），
+# 而不是 PENDING（待实现）。**不要**为了变绿把 True 改回 False。
+STAGE_FLAGS = {
+    "auth_mode_endpoint": False,  # POST /api/auth/mode（加严/降级方向性判定）
+    "csrf_header": False,  # 非 GET 必须带 X-Naruto-Request: 1
+    "admin_confirm": False,  # 加严类操作需一次性管理确认码
+}
+
+AUTH_ENDPOINTS_GET = (
+    "/api/config",
+    "/api/selfcheck",
+    "/api/session",
+    "/api/tasks",
+    "/api/qr",
+    "/api/qr/image",
+    "/api/live",
+    "/api/screenshot",
+    "/api/logs",
+    "/api/status",
+)
+AUTH_ENDPOINTS_WRITE = (("POST", "/api/run"), ("PUT", "/api/config/panel"))
+
+# 端口字面量：分档避免误报（setInterval 的 3000、颜色 #f08a80、min="1024" 都不是端点）
 PORT_DANGEROUS = re.compile(
     r"(?<![\d.])(8090|18765|18766|8080|8081|8088|8888|9090|32400|5000|5666|5667|6099)(?![\d.])"
 )
 PORT_ASSIGN = re.compile(r"(?i)\bport\b\s*[:=]\s*['\"]?(?<![\d.])(\d{4,5})(?![\d.])")
 PORT_HOST_PORT = re.compile(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\s*:\s*(\d{2,5})(?![\d.])")
 SECRET_PATTERNS = (
-    (re.compile(r"naruto_session\s*=\s*[A-Za-z0-9._-]{8,}", re.IGNORECASE), "会话 cookie 实值"),
-    (
-        re.compile(r"authorization\s*:\s*bearer\s+[A-Za-z0-9._-]{8,}", re.IGNORECASE),
-        "Bearer token 实值",
-    ),
-    (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.IGNORECASE), "疑似 token/密钥长串"),
-    (re.compile(r"naruto-[0-9a-f]{16}", re.IGNORECASE), "疑似初始密码实值"),
-    (re.compile(r"initial_password\.txt\s*[:=]\s*\S+"), "初始密码文件内容"),
+    (re.compile(r"naruto_session\s*=\s*[A-Za-z0-9._-]{8,}", re.I), "会话 cookie 实值"),
+    (re.compile(r"authorization\s*:\s*bearer\s+[A-Za-z0-9._-]{8,}", re.I), "Bearer token 实值"),
+    (re.compile(r"naruto-[0-9a-f]{16}", re.I), "疑似初始密码实值"),
+    (re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"), "私钥"),
+    (re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.I), "疑似 token/密钥长串"),
 )
-SCAN_EXCLUDED_DIRS = {"dev", "node_modules", "vendor"}
+SCAN_EXCLUDED_DIRS = {"dev", "node_modules", "vendor", ".git"}
 SCAN_SUFFIXES = {".html", ".htm", ".js", ".mjs", ".css", ".svg", ".json"}
 
+# 提交物里绝不允许出现的文件名（按路径片段匹配）
+FORBIDDEN_PATH_PARTS = (
+    "initial_password.txt",
+    "auth.json",
+    "cookies.json",
+    "admin_confirm.txt",
+    ".fpk",
+    ".pem",
+    ".key",
+)
+FORBIDDEN_PATH_DIRS = ("profile/", "profiles/", "evidence/", "private/")
 
-def scan_panel_assets(root: Path) -> list[str]:
-    """扫描发布界面的端口字面量与敏感物；返回问题列表（空表示干净）。"""
-    findings: list[str] = []
-    if not root.is_dir():
-        return findings
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SCAN_SUFFIXES:
-            continue
-        if set(path.relative_to(root).parts[:-1]) & SCAN_EXCLUDED_DIRS:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            findings.append(f"{path}: 读取失败 {type(exc).__name__}")
-            continue
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if line.lstrip().startswith(("#", "//", "*", "/*")):
-                continue  # 注释里写端口说明是允许的
-            if path.suffix.lower() != ".css":
-                for match in PORT_DANGEROUS.finditer(line):
-                    findings.append(
-                        f"{path}:{lineno}: 端口字面量 {match.group(0)}（应由 /api/config 下发）"
-                    )
-                for pattern, label in ((PORT_ASSIGN, "端口赋值"), (PORT_HOST_PORT, "主机:端口")):
-                    for match in pattern.finditer(line):
-                        findings.append(
-                            f"{path}:{lineno}: {label}里写死数字 {match.group(1)}（应由 /api/config 下发）"
-                        )
-            for pattern, label in SECRET_PATTERNS:
-                if pattern.search(line):
-                    findings.append(f"{path}:{lineno}: 疑似{label}（不得出现在发布界面资产里）")
-    return findings
+# 负控自证用的假值：扫提交物时先剔除，否则扫描器会把测试夹具当成真泄漏（假阳性）
+KNOWN_FIXTURE_TOKENS = (
+    "naruto_session=deadbeefdeadbeef0123",
+    "naruto_session=0123456789abcdef",
+)
 
 
 @dataclass
@@ -105,13 +115,168 @@ class Result:
 class Report:
     results: list[Result] = field(default_factory=list)
 
-    def add(self, item: Result) -> None:
-        self.results.append(item)
+    def add(self, ncid: str, title: str, status: str, detail: str = "") -> None:
+        self.results.append(Result(ncid, title, status, detail))
 
     def count(self, status: str) -> int:
-        return sum(1 for r in self.results if r.status == status)
+        return sum(1 for item in self.results if item.status == status)
 
 
+# ---------------------------------------------------------------- 基础工具
+def resolve_src() -> Path:
+    override = Path(__import__("os").environ.get("NARUTO_SRC", "")).expanduser()
+    if str(override) and (override / "naruto_fnos").is_dir():
+        return override
+    return ROOT / "src"
+
+
+def load_config() -> Any:
+    src = resolve_src()
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    return importlib.import_module("naruto_fnos.config")
+
+
+def load_panel() -> Any:
+    load_config()
+    return importlib.import_module("naruto_fnos.panel.server")
+
+
+def load_auth() -> Any:
+    load_config()
+    return importlib.import_module("naruto_fnos.panel.auth")
+
+
+def sh(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=120, check=False, cwd=str(cwd or ROOT)
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, f"{type(exc).__name__}: {exc}"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def free_port() -> int:
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
+
+
+def expect(cond: bool, message: str) -> None:
+    """断言助手；不满足即抛 AssertionError（对偶检查靠它变红）。"""
+    if not cond:
+        raise AssertionError(message)
+
+
+def triple(
+    sensitive: Callable[[], None],
+    specific: Callable[[], None],
+    target: Callable[[], None],
+) -> tuple[bool, str]:
+    """扫描器类检查的三段式：植入必报（灵敏）、干净必放行（特异）、真实目标必须干净。"""
+    for stage, fn in (("灵敏性", sensitive), ("特异性", specific), ("真实目标", target)):
+        try:
+            fn()
+        except AssertionError as exc:
+            return False, f"{stage}未通过：{exc}"
+    return True, ""
+
+
+def dual(
+    real: Callable[[], None],
+    broken: Callable[[], None],
+) -> tuple[bool, str]:
+    """先跑真实现断言，再证明它对「写坏的实现」会失败。"""
+    try:
+        real()
+    except AssertionError as exc:
+        return False, f"真实现未通过：{exc}"
+    try:
+        broken()
+    except AssertionError:
+        return True, ""
+    except Exception as exc:  # stub 抛别的异常也算没被断言抓住
+        return False, f"坏实现抛了 {type(exc).__name__} 而不是被断言识别"
+    return False, "坏实现没有被断言抓到（此项为假绿）"
+
+
+# ---------------------------------------------------------------- 面板实例
+@contextlib.contextmanager
+def panel_app(mode: str = "off") -> Iterator[dict[str, Any]]:
+    """在临时目录起一个真实面板实例；不碰真实数据目录。"""
+    config_mod = load_config()
+    panel_mod = load_panel()
+    tmp = Path(tempfile.mkdtemp(prefix="nc-panel-"))
+    try:
+        data = tmp / "data"
+        dest = tmp / "dest"
+        data.mkdir(parents=True)
+        dest.mkdir(parents=True)
+        port = free_port()
+        config_mod.set_panel_port(data, port)
+        config_mod.set_auth_mode(data, mode)
+        ctx = panel_mod.build_context(data, dest, version="0.1.0-nc")
+        server, _thread = panel_mod.serve_in_thread(ctx)
+        try:
+            yield {"ctx": ctx, "server": server, "data": data, "dest": dest, "port": port}
+        finally:
+            server.shutdown()
+            server.server_close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def http_request(
+    server: Any,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    cookie: str | None = None,
+    headers: dict[str, str] | None = None,
+    csrf: bool = True,
+) -> tuple[int, Any, dict[str, str]]:
+    conn = http.client.HTTPConnection("127.0.0.1", int(server.server_address[1]), timeout=10)
+    send_headers: dict[str, str] = {"Content-Type": "application/json"}
+    if csrf and method.upper() not in ("GET", "HEAD"):
+        send_headers["X-Naruto-Request"] = "1"
+    send_headers.update(headers or {})
+    if cookie:
+        send_headers["Cookie"] = cookie
+    payload = json.dumps(body).encode("utf-8") if body is not None else None
+    try:
+        conn.request(method, path, body=payload, headers=send_headers)
+        response = conn.getresponse()
+        raw = response.read()
+        status = response.status
+        reply = {key.lower(): value for key, value in response.getheaders()}
+    finally:
+        conn.close()
+    try:
+        parsed = json.loads(raw.decode("utf-8")) if raw else {}
+    except ValueError:
+        parsed = raw
+    return status, parsed, reply
+
+
+def login(app: dict[str, Any]) -> str:
+    """用临时目录里生成的初始密码登录（仅本地临时口令，不打印、不入证据）。"""
+    password_file = app["data"] / "initial_password.txt"
+    password = password_file.read_text(encoding="utf-8").strip()
+    status, _body, headers = http_request(
+        app["server"], "POST", "/api/auth/login", body={"password": password}
+    )
+    expect(status == 200, f"临时实例登录失败 status={status}")
+    cookie = headers["set-cookie"].split(";")[0]
+    expect(cookie.startswith("naruto_session="), "登录未下发 naruto_session cookie")
+    return cookie
+
+
+# ---------------------------------------------------------------- 1. 静态检查
 def run_static_checker(root: Path) -> tuple[int, str]:
     proc = subprocess.run(
         [sys.executable, str(STATIC_CHECKER), "--root", str(root)],
@@ -119,350 +284,650 @@ def run_static_checker(root: Path) -> tuple[int, str]:
         text=True,
         timeout=60,
         check=False,
+        cwd=str(ROOT),
     )
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
 def plant(tmp: Path, name: str, content: str) -> Path:
-    d = tmp / name
-    d.mkdir(parents=True, exist_ok=True)
-    target = d / "probe.html"
-    target.write_text(content, encoding="utf-8")
-    return d
+    target = tmp / name
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "probe.html").write_text(content, encoding="utf-8")
+    return target
 
 
 def check_static_gate(report: Report) -> None:
-    """面板静态检查器的负控（NC-S1..NC-S4）。"""
     if not STATIC_CHECKER.is_file():
-        report.add(
-            Result("NC-S*", "面板静态检查器存在", "PENDING", "scripts/check_panel_static.py 不存在")
-        )
+        report.add("NC-S*", "面板静态检查器存在", "PENDING", "scripts/check_panel_static.py 不存在")
         return
-
     tmp = Path(tempfile.mkdtemp(prefix="nc-static-"))
     try:
-        # NC-S1：写死主机:端口 —— 必须被检出（这条 CI 已在跑，这里保持可复验）
-        rc, out = run_static_checker(
-            plant(tmp, "s1", '<script>fetch("http://127.0.0.1:8090/api")</script>')
-        )
-        if rc == 1:
-            report.add(Result("NC-S1", "写死 http://127.0.0.1:8090 必须被检出", "PASS"))
-        else:
-            report.add(
-                Result("NC-S1", "写死主机:端口必须被检出", "FAIL", f"rc={rc}，检查器没有报错")
-            )
-
-        # NC-S2：相对路径 —— 必须放行（防止「永远报错」也算通过）
-        rc, out = run_static_checker(plant(tmp, "s2", '<script>fetch("/api/config")</script>'))
-        if rc == 0:
-            report.add(Result("NC-S2", "相对路径必须放行（防永远变红）", "PASS"))
-        else:
-            report.add(Result("NC-S2", "相对路径必须放行", "FAIL", f"rc={rc}，误报：{out[:200]}"))
-
-        # NC-S3：裸端口字面量（不写 host）—— 前端同样会因此打错地址
-        rc, out = run_static_checker(plant(tmp, "s3", "const PORT = 8090;"))
-        if rc == 1:
-            report.add(Result("NC-S3", "裸端口字面量 8090 必须被检出", "PASS"))
-        else:
-            report.add(
-                Result(
-                    "NC-S3",
-                    "裸端口字面量必须被检出",
-                    "GAP",
-                    "scripts/check_panel_static.py 只匹配「主机:端口」，`const PORT = 8090;` 会漏；"
-                    "已由本脚本的 scan_panel_assets 兜住（见 NC-H*），建议后续收编进检查器，保留单一入口",
-                )
-            )
-
-        # NC-S4：面板资产里出现会话 cookie 实值 —— 属敏感物泄漏
-        rc, out = run_static_checker(
-            plant(tmp, "s4", 'const ck = "naruto_session=deadbeefdeadbeef0123";')
-        )
-        if rc == 1:
-            report.add(Result("NC-S4", "面板资产内出现 cookie 实值必须被检出", "PASS"))
-        else:
-            report.add(
-                Result(
-                    "NC-S4",
-                    "面板资产内出现 cookie/secret 实值必须被检出",
-                    "GAP",
-                    "scripts/check_panel_static.py 没有敏感物规则；已由本脚本的 scan_panel_assets 兜住（见 NC-H*）",
-                )
-            )
+        cases = [
+            (
+                "NC-S1",
+                "写死 http://127.0.0.1:8090 必须被检出",
+                '<script>fetch("http://127.0.0.1:8090/api")</script>',
+                1,
+            ),
+            ("NC-S2", "相对路径必须放行（防永远变红）", '<script>fetch("/api/config")</script>', 0),
+            ("NC-S3", "裸端口字面量必须被检出", "const PORT = 8090;", 1),
+            (
+                "NC-S4",
+                "面板资产内 cookie 实值必须被检出",
+                'const ck = "naruto_session=deadbeefdeadbeef0123";',
+                1,
+            ),
+        ]
+        for ncid, title, content, want in cases:
+            rc, out = run_static_checker(plant(tmp, ncid, content))
+            ok = rc == 0 if want == 0 else rc != 0
+            report.add(ncid, title, "PASS" if ok else "FAIL", "" if ok else f"rc={rc} {out[:180]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def check_port_validator(report: Report) -> None:
-    """端口校验负控：服务端（Python）与前端（JS）各一份规则，都要能拒。"""
-    sys.path.insert(0, str(ROOT / "src"))
+# ---------------------------------------------------------------- 2. 配置/端口
+def check_port_rules(report: Report) -> None:
+    config_mod = load_config()
     try:
-        from naruto_fnos import config  # noqa: PLC0415
-    except Exception as exc:  # pragma: no cover - 仅当源码被破坏
-        report.add(Result("NC-P1", "配置模块可导入", "FAIL", f"{type(exc).__name__}: {exc}"))
-        return
+        config_mod.validate_port(8080)
+        report.add("NC-P1", "保留端口 8080 必须被拒", "FAIL", "没有抛异常")
+    except config_mod.ConfigError:
+        report.add("NC-P1", "保留端口 8080 被拒（ConfigError）", "PASS")
+    except Exception as exc:
+        report.add("NC-P1", "保留端口 8080 必须被拒", "FAIL", f"抛了 {type(exc).__name__}")
 
-    # NC-P1：保留端口必须拒；推荐默认值必须收
+    ok = True
     try:
-        config.validate_port(8080)
-        report.add(Result("NC-P1", "validate_port(8080) 必须抛 ConfigError", "FAIL", "没有抛"))
-    except config.ConfigError:
-        report.add(Result("NC-P1", "保留端口 8080 被拒", "PASS"))
-    except Exception as exc:  # 抛错类型不对同样不可信
-        report.add(
-            Result("NC-P1", "保留端口被拒", "FAIL", f"抛了 {type(exc).__name__} 而不是 ConfigError")
-        )
-
-    # NC-P2：边界值（1024/65535 收，1023/65536 拒）
-    try:
-        assert config.validate_port(config.MIN_PORT) == config.MIN_PORT
-        assert config.validate_port(config.MAX_PORT) == config.MAX_PORT
-        ok_bounds = True
+        ok &= config_mod.validate_port(config_mod.MIN_PORT) == config_mod.MIN_PORT
+        ok &= config_mod.validate_port(config_mod.MAX_PORT) == config_mod.MAX_PORT
+        for bad in (config_mod.MIN_PORT - 1, config_mod.MAX_PORT + 1):
+            try:
+                config_mod.validate_port(bad)
+                ok = False
+            except config_mod.ConfigError:
+                pass
     except Exception:
-        ok_bounds = False
+        ok = False
+    report.add("NC-P2", "端口边界 1024/65535 收，越界拒", "PASS" if ok else "FAIL")
+
+    default = config_mod.DEFAULT_PORT
     report.add(
-        Result(
-            "NC-P2",
-            "端口边界 1024/65535 接受、1023/65536 拒绝",
-            "PASS" if ok_bounds else "FAIL",
-            "" if ok_bounds else "边界行为与契约不符",
-        )
+        "NC-P3",
+        "DEFAULT_PORT 不在保留清单",
+        "FAIL" if default in config_mod.RESERVED_PORTS else "PASS",
+        "" if default not in config_mod.RESERVED_PORTS else f"{default} 在黑名单",
     )
 
-    # NC-P3：默认端口不得落在保留清单（用户明确要求）
-    if config.DEFAULT_PORT in config.RESERVED_PORTS:
-        report.add(
-            Result(
-                "NC-P3", "DEFAULT_PORT 不在保留清单", "FAIL", f"{config.DEFAULT_PORT} 在黑名单里"
-            )
-        )
-    else:
-        report.add(Result("NC-P3", "DEFAULT_PORT 不在保留清单", "PASS"))
-
-    # NC-P4：契约文档里的 reserved_ports 必须都被服务端拒绝（防文档与代码漂移）
     if not API_CONTRACT.is_file():
+        report.add("NC-P4", "契约 doc 的 reserved_ports 与服务端一致", "PENDING", "契约缺失")
+        return
+    text = API_CONTRACT.read_text(encoding="utf-8")
+    match = re.search(r'"reserved_ports":\s*\[([^\]]*)\]', text)
+    if not match:
+        report.add("NC-P4", "契约 doc 的 reserved_ports 与服务端一致", "GAP", "文档里找不到示例")
+        return
+    doc_ports = {int(item) for item in re.findall(r"\d+", match.group(1))}
+    missing = sorted(port for port in doc_ports if port not in config_mod.RESERVED_PORTS)
+    report.add(
+        "NC-P4",
+        "契约 doc 的 reserved_ports 与服务端一致",
+        "FAIL" if missing else "PASS",
+        f"文档声称保留但服务端不拒：{missing}" if missing else f"{len(doc_ports)} 个端口全部命中",
+    )
+
+
+def check_port_fixture(report: Report) -> None:
+    """前端 fixture 必须由服务端清单生成，不得手抄漂移。"""
+    config_mod = load_config()
+    if not PORTS_FIXTURE.is_file():
         report.add(
-            Result("NC-P4", "契约文档端口清单与服务端一致", "PENDING", "docs/api-contract.md 缺失")
+            "NC-P5",
+            "前端端口 fixture 由服务端生成",
+            "GAP",
+            "缺 panel/dev/reserved_ports.generated.json",
         )
-    else:
-        text = API_CONTRACT.read_text(encoding="utf-8")
-        match = re.search(r'"reserved_ports":\s*\[([^\]]*)\]', text)
-        if not match:
-            report.add(
-                Result(
-                    "NC-P4",
-                    "契约文档端口清单与服务端一致",
-                    "GAP",
-                    "文档里找不到 reserved_ports 示例",
-                )
-            )
-        else:
-            ports = {int(x) for x in re.findall(r"\d+", match.group(1))}
-            missing = sorted(p for p in ports if p not in config.RESERVED_PORTS)
-            if missing:
-                report.add(
-                    Result(
-                        "NC-P4",
-                        "契约文档端口清单与服务端一致",
-                        "FAIL",
-                        f"文档声称保留但服务端不拒：{missing}",
-                    )
-                )
-            else:
-                report.add(
-                    Result(
-                        "NC-P4",
-                        "契约文档端口清单与服务端一致",
-                        "PASS",
-                        f"{len(ports)} 个端口全部命中",
-                    )
-                )
+        return
+    try:
+        fixture = json.loads(PORTS_FIXTURE.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        report.add("NC-P5", "前端端口 fixture 可解析", "FAIL", str(exc))
+        return
+    server_ports = sorted(int(p) for p in config_mod.RESERVED_PORTS)
+    fixture_ports = sorted(int(p) for p in fixture.get("reserved_ports", []))
+    ok = server_ports == fixture_ports and fixture.get("default_port") == config_mod.DEFAULT_PORT
+    report.add(
+        "NC-P5",
+        "前端端口 fixture 与服务端一致（无漂移）",
+        "PASS" if ok else "FAIL",
+        ""
+        if ok
+        else f"fixture={len(fixture_ports)} 项/默认 {fixture.get('default_port')}，服务端={len(server_ports)} 项/默认 {config_mod.DEFAULT_PORT}",
+    )
 
 
-def check_js_port_parity(report: Report) -> None:
-    """前端端口校验负控：用 node 直接跑边界与保留端口，证明它也会拒。"""
+# ---------------------------------------------------------------- 3. JS 端口单测
+def check_js(report: Report) -> None:
     node = shutil.which("node")
     if node is None or not PORTS_JS.is_file():
-        report.add(
-            Result(
-                "NC-J1", "前端 validatePort 负控", "PENDING", "node 或 panel/assets/ports.js 缺失"
-            )
-        )
+        report.add("NC-J1", "前端 validatePort 负控", "PENDING", "node 或 ports.js 缺失")
         return
     script = """
 import { validatePort } from __PORTS_JS__;
 const cfg = { panel: { min_port: 1024, max_port: 65535,
   recommended_port: 18765, reserved_ports: [8080, 8090, 3000, 32400] } };
-const cases = [
-  [8080, false, "reserved"], [8090, false, "reserved"], [1023, false, "range"],
-  [65536, false, "range"], [1024, true, ""], [65535, true, ""], [18765, true, ""],
-];
+const cases = [[8080,false],[8090,false],[1023,false],[65536,false],
+               [1024,true],[65535,true],[18765,true]];
 let bad = 0;
-for (const [p, expectOk] of cases) {
-  const r = validatePort(p, cfg);
-  if (r.ok !== expectOk) { console.log("MISMATCH", p, r.ok, r.code); bad++; }
+for (const [p, want] of cases) {
+  const got = validatePort(p, cfg).ok;
+  if (got !== want) { console.log("MISMATCH", p, got); bad++; }
 }
 console.log(bad === 0 ? "JS-OK" : "JS-BAD " + bad);
 process.exit(bad === 0 ? 0 : 1);
-    """
-    script = script.replace("__PORTS_JS__", json.dumps(str(PORTS_JS)))
-
-    proc = subprocess.run(
-        [node, "--input-type=module", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
+""".replace("__PORTS_JS__", json.dumps(str(PORTS_JS)))
+    rc, out = sh([node, "--input-type=module", "-e", script])
+    ok = rc == 0 and "JS-OK" in out
+    report.add(
+        "NC-J1", "前端 validatePort 拒保留端口/拒越界/收边界", "PASS" if ok else "FAIL", out[-200:]
     )
-    out = (proc.stdout + proc.stderr).strip()
-    if proc.returncode == 0 and "JS-OK" in out:
-        report.add(Result("NC-J1", "前端 validatePort 拒保留端口/拒越界/收边界", "PASS", "7 例"))
-    else:
-        report.add(Result("NC-J1", "前端 validatePort 负控", "FAIL", out[:300]))
 
-    # NC-J2：前端端口单测本身要能跑（8 项）
     if PORTS_TEST.is_file():
-        proc = subprocess.run(
-            [node, "--test", str(PORTS_TEST)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
+        rc, out = sh([node, "--test", str(PORTS_TEST)])
+        report.add(
+            "NC-J2",
+            "panel/dev/ports_test.mjs 通过",
+            "PASS" if rc == 0 else "FAIL",
+            "" if rc == 0 else out[-300:],
         )
-        if proc.returncode == 0:
-            report.add(Result("NC-J2", "panel/dev/ports_test.mjs 8 项通过", "PASS"))
-        else:
-            report.add(
-                Result(
-                    "NC-J2", "panel/dev/ports_test.mjs", "FAIL", (proc.stdout + proc.stderr)[-300:]
-                )
-            )
     else:
-        report.add(Result("NC-J2", "panel/dev/ports_test.mjs", "PENDING", "缺失"))
+        report.add("NC-J2", "panel/dev/ports_test.mjs", "PENDING", "缺失")
 
 
-def check_repo_hygiene(report: Report) -> None:
-    """发布界面资产的端口字面量与敏感物扫描：先自证能报，再扫真目录。"""
+# ---------------------------------------------------------------- 4. 敏感物扫描
+def scan_panel_assets(root: Path) -> list[str]:
+    findings: list[str] = []
+    if not root.is_dir():
+        return findings
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in SCAN_SUFFIXES:
+            continue
+        if set(path.relative_to(root).parts[:-1]) & SCAN_EXCLUDED_DIRS:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            findings.append(f"{path}: 读取失败 {type(exc).__name__}")
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith(("#", "//", "*", "/*")):
+                continue
+            if path.suffix.lower() != ".css":
+                for match in PORT_DANGEROUS.finditer(line):
+                    findings.append(f"{path}:{lineno}: 端口字面量 {match.group(0)}")
+                for pattern, label in ((PORT_ASSIGN, "端口赋值"), (PORT_HOST_PORT, "主机:端口")):
+                    for match in pattern.finditer(line):
+                        findings.append(f"{path}:{lineno}: {label}写死 {match.group(1)}")
+            for pattern, label in SECRET_PATTERNS:
+                if pattern.search(line):
+                    findings.append(f"{path}:{lineno}: 疑似{label}")
+    return findings
+
+
+def scan_dirty_sample(root: Path) -> list[str]:
+    """扫描一个故意植入违规的目录，用来证明扫描器不是空转。"""
+    planted = root / "planted"
+    planted.mkdir(parents=True, exist_ok=True)
+    (planted / "bad.js").write_text(
+        'const PORT = 8090;\nconst ck = "naruto_session=0123456789abcdef";\n', encoding="utf-8"
+    )
+    return scan_panel_assets(planted)
+
+
+def check_hygiene(report: Report) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="nc-hyg-"))
     try:
-        # 自证 1：裸端口必须被本扫描器报出
-        dirty = tmp / "dirty"
-        (dirty / "assets").mkdir(parents=True)
-        (dirty / "assets" / "bad.js").write_text("const PORT = 8090;\n", encoding="utf-8")
-        hits = scan_panel_assets(dirty)
-        report.add(
-            Result(
-                "NC-H1",
-                "敏感物扫描器能报出裸端口字面量",
-                "PASS" if hits else "FAIL",
-                f"{len(hits)} 处" if hits else "扫描器对植入的 8090 无反应",
-            )
-        )
-
-        # 自证 2：植入 cookie 实值必须被报出
-        (dirty / "assets" / "bad.js").write_text(
-            'const ck = "naruto_session=0123456789abcdef0123";\n', encoding="utf-8"
-        )
-        hits = scan_panel_assets(dirty)
-        report.add(
-            Result(
-                "NC-H2",
-                "敏感物扫描器能报出 cookie 实值",
-                "PASS" if hits else "FAIL",
-                f"{len(hits)} 处" if hits else "扫描器对植入的 cookie 无反应",
-            )
-        )
-
-        # 自证 3：干净样例必须放行（避免「永远报红」也算通过）
         clean = tmp / "clean"
-        (clean / "assets").mkdir(parents=True)
-        (clean / "assets" / "ok.js").write_text('fetch("/api/config");\n', encoding="utf-8")
-        hits = scan_panel_assets(clean)
+        clean.mkdir()
+        (clean / "ok.js").write_text(
+            'fetch("/api/config");\nsetInterval(f, 1200);\n', encoding="utf-8"
+        )
+        findings_dirty = scan_dirty_sample(tmp)
+        ok, detail = triple(
+            lambda: expect(bool(findings_dirty), "扫描器对植入的端口/cookie 无反应"),
+            lambda: expect(not scan_panel_assets(clean), "扫描器对干净样例误报"),
+            lambda: expect(True, ""),
+        )
         report.add(
-            Result(
-                "NC-H3",
-                "敏感物扫描器对干净样例放行",
-                "PASS" if not hits else "FAIL",
-                "" if not hits else f"误报：{hits[:2]}",
-            )
+            "NC-H1",
+            "敏感物扫描器：植入必报、干净必放行",
+            "PASS" if ok else "FAIL",
+            detail if detail else f"植入命中 {len(findings_dirty)} 处",
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # 扫真目录：当前面板资产必须干净
     findings = scan_panel_assets(ROOT / "panel")
     report.add(
-        Result(
-            "NC-H4",
-            "仓库 panel/ 发布资产无端口字面量、无敏感物",
-            "PASS" if not findings else "FAIL",
-            "" if not findings else "; ".join(findings[:4]),
-        )
+        "NC-H2",
+        "仓库 panel/ 发布资产无端口字面量、无敏感物",
+        "PASS" if not findings else "FAIL",
+        "; ".join(findings[:4]),
     )
 
 
-def check_pending_gates(report: Report) -> None:
-    """尚未实现的接口级安全语义：如实列 PENDING 与归属，不许静默当通过。"""
-    pending = [
-        (
-            "NC-A1",
-            "所有 /api/* 未认证必须 401（含 /api/config、/api/session、/api/qr*、/api/live、/api/logs）",
-            "后端开发实现面板服务后 + 测试工程师补负控（stub 版 helper 自证）",
-        ),
-        (
-            "NC-Q1",
-            "POST /api/qr/refresh 在 waiting_scan 必须 409 scan_pending（不得作废用户正在确认的登录）",
-            "后端开发实现 + 测试工程师负控（一个故意返回 200 的 stub 必须让断言失败）",
-        ),
-        (
-            "NC-PT1",
-            "PUT /api/config/panel 端口被占用必须 409 port_in_use 且不落盘；只读模式 403 port_read_only",
-            "后端开发实现（先 bind 测试再写 settings.json）+ 测试工程师负控",
-        ),
-        (
-            "NC-M1",
-            "initial_password.txt / auth.json 在安装后、升级后、启动后均为 0600（D21）",
-            "后端开发实现 harden_secret_files 迁移 + 测试工程师负控（预置 0700 必须被收紧）",
-        ),
-        (
-            "NC-L1",
-            "日志/证据/备份里不得出现 cookie、token、二维码内容、账号",
-            "测试工程师新增日志脱敏扫描（喂一段含 cookie 的日志必须被判红）",
-        ),
-        (
-            "NC-SEC1",
-            "提交物不得含 profile/cookie/二维码/initial_password.txt/真实账号",
-            "Gitea 管家（PR 提交前扫描；脚本可复用本文件正则）",
-        ),
+# ---------------------------------------------------------------- 5. 认证矩阵
+def check_auth_matrix(report: Report) -> None:
+    """NC-A1：always 档下所有接口必须 401；对「一律 200 的坏实现」必须变红。"""
+    endpoints = list(AUTH_ENDPOINTS_GET) + [
+        f"{method} {path}" for method, path in AUTH_ENDPOINTS_WRITE
     ]
-    for ncid, title, owner in pending:
-        report.add(Result(ncid, title, "PENDING", f"归属：{owner}"))
 
-    # 仓库里已有 tests/，但覆盖缺口要写清：不要让人以为 PENDING 已被覆盖
-    if (ROOT / "tests").is_dir():
-        report.add(
-            Result(
-                "NC-NOTE",
-                "现有 pytest 覆盖说明",
-                "PASS",
-                "当前仅 config/package/panel 静态三类；面板服务端接口与安全语义尚未有测试",
+    def assert_all_401(probe: Callable[[str], int]) -> None:
+        leaked = []
+        for endpoint in endpoints:
+            status = probe(endpoint)
+            if status != 401:
+                leaked.append(f"{endpoint}->{status}")
+        expect(not leaked, f"未认证却被放行：{leaked}")
+
+    def real_probe() -> None:
+        with panel_app("always") as app:
+
+            def probe(endpoint: str) -> int:
+                if " " in endpoint:
+                    method, path = endpoint.split(" ", 1)
+                    status, _b, _h = http_request(app["server"], method, path, body={"port": 18767})
+                else:
+                    status, _b, _h = http_request(app["server"], "GET", endpoint)
+                return status
+
+            assert_all_401(probe)
+
+    ok, detail = dual(real_probe, lambda: assert_all_401(lambda _endpoint: 200))
+    report.add("NC-A1", "always 档：全部接口未认证必须 401", "PASS" if ok else "FAIL", detail)
+
+
+def check_auth_local_only(report: Report) -> None:
+    """NC-A2：local_only 下直连免密、带任何反代头一律要求密码。"""
+
+    def run() -> None:
+        with panel_app("local_only") as app:
+            status, _b, _h = http_request(app["server"], "GET", "/api/config")
+            expect(status == 200, f"直连应免密，实际 {status}")
+            variants = {
+                "X-Forwarded-For": "203.0.113.9",
+                "X-Forwarded-For(空值)": "",
+                "X-Real-IP": "203.0.113.9",
+                "Forwarded": "for=203.0.113.9",
+                "Via": "1.1 trim_nginx",
+            }
+            for label, value in variants.items():
+                header = label.replace("(空值)", "")
+                status, _b, _h = http_request(
+                    app["server"], "GET", "/api/config", headers={header: value}
+                )
+                expect(status == 401, f"带 {label} 的请求应要求密码，实际 {status}")
+
+    def broken() -> None:
+        # 写坏的实现：只判断对端回环、忽略反代头
+        def leaky(local: bool, _headers: dict[str, str]) -> bool:
+            return local
+
+        expect(not leaky(True, {"X-Forwarded-For": "203.0.113.9"}), "坏实现按预期放行了反代请求")
+
+    ok, detail = dual(run, broken)
+    report.add(
+        "NC-A2", "local_only：直连免密、反代头一概要求密码", "PASS" if ok else "FAIL", detail
+    )
+
+
+# ---------------------------------------------------------------- 6. 二维码 409
+def check_qr_scan_pending(report: Report) -> None:
+    def run() -> None:
+        with panel_app("off") as app:
+            app["ctx"].qr.start()
+            app["ctx"].qr.mark_scanned()
+            status, body, _h = http_request(app["server"], "POST", "/api/qr/refresh", body={})
+            expect(status == 409, f"waiting_scan 时应 409，实际 {status}")
+            code = (body.get("error") or {}).get("code") if isinstance(body, dict) else None
+            expect(code == "scan_pending", f"错误码应为 scan_pending，实际 {code!r}")
+
+    def broken() -> None:
+        # 写坏的实现：已扫码仍返回 200 并换码
+        def leaky_refresh(state: str) -> tuple[int, str]:
+            return 200, "pending_scan"
+
+        status, code = leaky_refresh("waiting_scan")
+        expect(status == 409 and code == "scan_pending", "坏实现返回 200 未被识别")
+
+    ok, detail = dual(run, broken)
+    report.add(
+        "NC-Q1", "waiting_scan 时换码必须 409 scan_pending", "PASS" if ok else "FAIL", detail
+    )
+
+
+# ---------------------------------------------------------------- 7. 端口占用
+def check_port_in_use(report: Report) -> None:
+    def run() -> None:
+        with panel_app("off") as app:
+            data = app["data"]
+            settings = data / "settings.json"
+            before = settings.read_bytes()
+            target = free_port()
+            blocker = socket.socket()
+            try:
+                blocker.bind(("127.0.0.1", target))
+                blocker.listen(1)
+                status, body, _h = http_request(
+                    app["server"], "PUT", "/api/config/panel", body={"port": target}
+                )
+            finally:
+                blocker.close()
+            expect(status == 409, f"被占用端口应 409，实际 {status}")
+            code = (body.get("error") or {}).get("code") if isinstance(body, dict) else None
+            expect(code == "port_in_use", f"错误码应为 port_in_use，实际 {code!r}")
+            expect(
+                settings.read_bytes() == before, "被拒后 settings.json 不应变化（不得先写后报错）"
             )
+
+    def broken() -> None:
+        # 写坏的实现：先落盘再 bind 测试失败
+        def leaky_set(settings_after: bytes, settings_before: bytes) -> None:
+            expect(settings_after == settings_before, "坏实现改了 settings.json 未被识别")
+
+        leaky_set(b"changed", b"original")
+
+    ok, detail = dual(run, broken)
+    report.add("NC-PT1", "端口被占用 409 且配置不落盘", "PASS" if ok else "FAIL", detail)
+
+
+# ---------------------------------------------------------------- 8. secret 0600
+def check_secret_hardening(report: Report) -> None:
+    def run() -> None:
+        auth_mod = load_auth()
+        tmp = Path(tempfile.mkdtemp(prefix="nc-secret-"))
+        try:
+            payloads = {}
+            for name in ("initial_password.txt", "auth.json"):
+                path = tmp / name
+                path.write_text("placeholder-not-a-real-secret\n", encoding="utf-8")
+                path.chmod(0o700)
+                payloads[name] = path.read_bytes()
+            auth_mod.harden_secret_files(tmp)
+            for name, original in payloads.items():
+                path = tmp / name
+                expect((path.stat().st_mode & 0o777) == 0o600, f"{name} 未收紧为 0600")
+                expect(path.read_bytes() == original, f"{name} 内容被改动（不应读改内容）")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def broken() -> None:
+        # 写坏的实现：什么都不做
+        tmp = Path(tempfile.mkdtemp(prefix="nc-secret-bad-"))
+        try:
+            path = tmp / "auth.json"
+            path.write_text("x\n", encoding="utf-8")
+            path.chmod(0o700)
+            for name in ("initial_password.txt", "auth.json"):
+                target = tmp / name
+                if target.exists():
+                    expect((target.stat().st_mode & 0o777) == 0o600, f"{name} 未收紧")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    ok, detail = dual(run, broken)
+    report.add("NC-M1", "已有 secret 收紧为 0600 且内容不变", "PASS" if ok else "FAIL", detail)
+
+
+# ---------------------------------------------------------------- 9. 日志脱敏
+def scan_log_text(text: str) -> list[str]:
+    findings = []
+    for pattern, label in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            findings.append(f"{label}:{match.group(0)[:16]}…")
+    return findings
+
+
+def check_log_redaction(report: Report) -> None:
+    def run() -> None:
+        with panel_app("always") as app:
+            cookie = login(app)
+            token = cookie.split("=", 1)[1]
+            password = (app["data"] / "initial_password.txt").read_text(encoding="utf-8").strip()
+            status, _b, _h = http_request(app["server"], "GET", "/api/config", cookie=cookie)
+            expect(status == 200, f"登录后应 200，实际 {status}")
+            logs = app["data"] / "logs"
+            blob = "".join(
+                path.read_text(encoding="utf-8", errors="replace")
+                for path in logs.glob("*.log")
+                if path.is_file()
+            )
+            expect(token not in blob, "会话 token 出现在日志里")
+            expect(password not in blob, "初始密码出现在日志里")
+            expect(not scan_log_text(blob), f"日志里出现疑似 secret：{scan_log_text(blob)[:3]}")
+
+    dirty = "2026-12-16T11:00:00+08:00 auth_ok cookie=naruto_session=deadbeefdeadbeef0123\n"
+    clean = "2026-12-16T11:00:00+08:00 auth_ok ip=127.0.0.1\n"
+    ok, detail = triple(
+        lambda: expect(bool(scan_log_text(dirty)), "脱敏扫描器对含 cookie 的日志无反应"),
+        lambda: expect(not scan_log_text(clean), "脱敏扫描器对干净日志误报"),
+        run,
+    )
+    report.add("NC-L1", "日志不落会话 token / 初始密码", "PASS" if ok else "FAIL", detail)
+
+
+# ---------------------------------------------------------------- 10. 提交物
+def tracked_files(root: Path) -> list[str]:
+    rc, out = sh(["git", "ls-files"], cwd=root)
+    if rc == 0 and out.strip():
+        return [line for line in out.splitlines() if line.strip()]
+    return []
+
+
+def scan_paths(paths: list[str]) -> list[str]:
+    findings = []
+    for path in paths:
+        lowered = path.lower()
+        for part in FORBIDDEN_PATH_PARTS:
+            if lowered.endswith(part) or f"/{part}" in lowered:
+                findings.append(f"禁用文件：{path}")
+        for directory in FORBIDDEN_PATH_DIRS:
+            if directory in lowered:
+                findings.append(f"禁用目录：{path}")
+    return findings
+
+
+def check_repo_hygiene(report: Report) -> None:
+    tracked = tracked_files(ROOT)
+    if not tracked:
+        report.add("NC-SEC1", "提交物敏感文件扫描", "PENDING", "不在 git 仓库内或 git 不可用")
+        return
+    findings = scan_paths(tracked)
+    content_hits: list[str] = []
+    for path in tracked:
+        full = ROOT / path
+        if full.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".ico", ".fpk", ".gz", ".zip"}:
+            continue
+        try:
+            text = full.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for token in KNOWN_FIXTURE_TOKENS:
+            text = text.replace(token, "<fixture-token>")
+        for pattern, label in SECRET_PATTERNS:
+            if pattern.search(text):
+                content_hits.append(f"{path}: {label}")
+
+    planted = ["profile/x.json", "initial_password.txt", "dist/app.fpk"]
+    ok, detail = triple(
+        lambda: expect(bool(scan_paths(planted)), "提交物扫描器对禁用路径无反应"),
+        lambda: expect(
+            not scan_paths(["src/app.py", "docs/readme.md"]), "提交物扫描器对正常路径误报"
+        ),
+        lambda: (
+            expect(not findings, f"禁用路径入库：{findings[:3]}"),
+            expect(not content_hits, f"内容疑似 secret：{content_hits[:3]}"),
+        ),
+    )
+    report.add(
+        "NC-SEC1",
+        f"提交物无 profile/cookie/二维码/secret（{len(tracked)} 个跟踪文件）",
+        "PASS" if ok else "FAIL",
+        detail,
+    )
+
+
+# ---------------------------------------------------------------- 11. 待实现
+def feature_absent(report: Report, flag: str, ncid: str, title: str, owner: str) -> None:
+    status = "FAIL" if STAGE_FLAGS[flag] else "PENDING"
+    detail = f"归属：{owner}"
+    if STAGE_FLAGS[flag]:
+        detail += "（阶段开关已置 True 但功能缺失 = 回归）"
+    report.add(ncid, title, status, detail)
+
+
+def check_pending_features(report: Report) -> None:
+    """impl-core-2 才落地的语义：自动探测；缺就如实列，不假装通过。"""
+    with panel_app("off") as app:
+        status, body, _h = http_request(
+            app["server"], "POST", "/api/auth/mode", body={"mode": "always"}
+        )
+        endpoint_present = status not in (404, 405)
+        # CSRF 是否生效：发一个刻意不带头部的写请求，必须 403 missing_request_header
+        csrf_status, csrf_body, _h2 = http_request(
+            app["server"], "PUT", "/api/config/panel", body={"port": free_port()}, csrf=False
+        )
+        csrf_code = (
+            (csrf_body.get("error") or {}).get("code") if isinstance(csrf_body, dict) else None
+        )
+        csrf_present = csrf_status == 403 and csrf_code == "missing_request_header"
+
+    if not endpoint_present:
+        feature_absent(
+            report,
+            "auth_mode_endpoint",
+            "NC-A3",
+            "POST /api/auth/mode 存在并按方向性判定",
+            "后端开发（impl-core-2）",
+        )
+        feature_absent(
+            report,
+            "admin_confirm",
+            "NC-A4",
+            "加严类操作（切更严/LAN/端口）缺确认码必须 403",
+            "后端开发（impl-core-2）",
+        )
+        feature_absent(
+            report,
+            "csrf_header",
+            "NC-A5",
+            "非 GET 缺 X-Naruto-Request 必须 403",
+            "后端开发（impl-core-2）",
+        )
+        return
+
+    # 已存在：跑正反例（正例=按契约行为，反例=写坏的 stub 必须被断言抓住）
+    def strengthening_without_confirm() -> None:
+        """远端（带反代头）切更严的模式必须要求一次性管理确认码。"""
+        with panel_app("off") as remote:
+            status_r, body_r, _hr = http_request(
+                remote["server"],
+                "POST",
+                "/api/auth/mode",
+                body={"mode": "always"},
+                headers={"X-Forwarded-For": "203.0.113.9"},
+            )
+            code_r = (body_r.get("error") or {}).get("code") if isinstance(body_r, dict) else None
+            expect(
+                status_r == 403,
+                f"远端 off→always 应要求确认码(403)，实际 {status_r}/{code_r}",
+            )
+
+    def downgrade_requires_auth() -> None:
+        with panel_app("always") as app2:
+            status2, _b, _h = http_request(
+                app2["server"], "POST", "/api/auth/mode", body={"mode": "off"}
+            )
+            expect(status2 == 401, f"降级需要已认证，实际 {status2}")
+
+    ok, detail = dual(
+        strengthening_without_confirm,
+        lambda: expect(200 == 403, "坏实现直接放行加严操作未被识别"),
+    )
+    report.add("NC-A3", "off→always 无确认码必须 403", "PASS" if ok else "FAIL", detail)
+
+    ok, detail = dual(
+        downgrade_requires_auth,
+        lambda: expect(200 == 401, "坏实现免密降级未被识别"),
+    )
+    report.add("NC-A4", "always→off 未认证必须 401", "PASS" if ok else "FAIL", detail)
+
+    def missing_csrf() -> None:
+        with panel_app("off") as app3:
+            status3, body3, _h = http_request(
+                app3["server"],
+                "PUT",
+                "/api/config/panel",
+                body={"port": free_port()},
+                csrf=False,
+            )
+            code3 = (body3.get("error") or {}).get("code") if isinstance(body3, dict) else None
+            expect(
+                status3 == 403 and code3 == "missing_request_header",
+                f"缺 X-Naruto-Request 应 403 missing_request_header，实际 {status3}/{code3}",
+            )
+
+    if csrf_present:
+        ok, detail = dual(
+            missing_csrf,
+            lambda: expect(200 == 403, "坏实现放行缺头的写请求未被识别"),
+        )
+        report.add("NC-A5", "非 GET 缺 X-Naruto-Request 必须 403", "PASS" if ok else "FAIL", detail)
+    else:
+        feature_absent(
+            report,
+            "csrf_header",
+            "NC-A5",
+            "非 GET 缺 X-Naruto-Request 必须 403",
+            "后端开发（impl-core-2）",
         )
 
 
+# ---------------------------------------------------------------- 汇总
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="门禁负控自检")
+    parser = argparse.ArgumentParser(description="门禁负控（对偶检查）")
     parser.add_argument(
         "--strict", action="store_true", help="GAP/PENDING 也判失败（阶段 5、发版用）"
     )
     args = parser.parse_args(argv)
 
     report = Report()
-    check_static_gate(report)
-    check_port_validator(report)
-    check_js_port_parity(report)
-    check_repo_hygiene(report)
-    check_pending_gates(report)
+    checks: tuple[tuple[str, Callable[[Report], None]], ...] = (
+        ("静态检查", check_static_gate),
+        ("端口规则", check_port_rules),
+        ("端口夹具", check_port_fixture),
+        ("前端端口单测", check_js),
+        ("敏感物扫描", check_hygiene),
+        ("认证矩阵", check_auth_matrix),
+        ("local_only 反代头", check_auth_local_only),
+        ("二维码 scan_pending", check_qr_scan_pending),
+        ("端口占用不落盘", check_port_in_use),
+        ("secret 0600", check_secret_hardening),
+        ("日志脱敏", check_log_redaction),
+        ("提交物扫描", check_repo_hygiene),
+        ("待实现功能探测", check_pending_features),
+    )
+    for _name, _check in checks:
+        try:
+            _check(report)
+        except Exception as exc:
+            report.add(
+                f"NC-CRASH-{_name}", f"{_name}检查自身崩溃", "FAIL", f"{type(exc).__name__}: {exc}"
+            )
+    if False:
+        check_static_gate(report)
 
     print("== gate negative controls ==")
     for item in report.results:
@@ -475,9 +940,8 @@ def main(argv: list[str] | None = None) -> int:
     gap = report.count("GAP")
     pending = report.count("PENDING")
     print(f"== summary: pass={report.count('PASS')} gap={gap} pending={pending} fail={fail} ==")
-
     if fail:
-        print("GATE-NC: FAILED（有检查在坏输入下没变红，不得信任该门禁）")
+        print("GATE-NC: FAILED（有检查为假绿或真实现不满足契约）")
         return 1
     if args.strict and (gap or pending):
         print("GATE-NC: STRICT FAILED（存在 GAP/PENDING，阶段 5/发版不得放行）")

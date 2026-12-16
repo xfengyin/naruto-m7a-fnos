@@ -37,6 +37,7 @@ D22 移交段、`evidence/S12/HANDOVER.md` 七步清单、`docs/api-contract.md`
 | run11 | config_callback（改一次应用中心配置） | 阶段 5 | 待跑 |
 | run12 | secret 0600 复核（安装后/升级后/启动后各一次） | 阶段 5 | 待跑 |
 | run13 | 卸载终版 | 阶段 5 | 待跑 |
+| run14 | **认证矩阵三态**（off / local_only / always）+ 免密告知可见性 | 阶段 5 | 待跑 |
 
 证据目录：`/vol1/work/<project>-evidence/stage5/run7…run13/`，每个 run 四个文件
 `README.md`、`record.json`、`host-checks.sh`、`host-checks.txt`（全部 644）。
@@ -142,6 +143,35 @@ cat "$DEST/VERSION"
   卸载后入口是否失效（应用中心不再显示或点击报错属正常）。
 - **PASS/FAIL/BLOCKED** 同 run7。
 
+### run14 · 认证矩阵三态 + 免密告知（2026-12-16 用户取消面板密码后新增）
+
+用户 11:37 要求出厂免密，**原「未认证一律 401」不再是默认口径**，改为按 `auth.mode` 分档验证。
+三态各跑一次同一张矩阵，逐格记录实际状态码（写入 `record.json` 的 `auth_matrix`）：
+
+| # | 请求 | 期望 `off`（出厂默认） | 期望 `local_only`（本机直连） | 期望 `local_only`（带 `X-Forwarded-For`/入口前缀） | 期望 `always` |
+|---|---|---|---|---|---|
+| 1 | `GET /api/config` | 200 | 200 | **401** | 401 |
+| 2 | `GET /api/session` | 200 | 200 | **401** | 401 |
+| 3 | `GET /api/live` | 200/409 `not_ready` | 同左 | **401** | 401 |
+| 4 | `GET /api/qr` | 200 | 200 | **401** | 401 |
+| 5 | `GET /api/logs` | 200 | 200 | **401** | 401 |
+| 6 | `POST /api/run` | 200/409 `busy` | 同左 | **401** | 401 |
+| 7 | `PUT /api/config/panel` | 见端口规则 | 见端口规则 | **401** | 401 |
+| 8 | `GET /api/health` 或静态页 | 200 | 200 | 视契约（不得泄露数据接口） | 登录页/401 |
+
+必测的反向用例（每条都要有正反例，缺一即 FAIL）：
+
+1. **加严类缺确认码**：`off → local_only/always`、改端口、开 LAN —— 无一次性管理确认码必须 403（本机直连可免，须证明同一操作经入口来源时不免）。
+2. **降级类未认证**：`always/local_only → off`、关 LAN —— 未认证必须 401（防止远端把安全能力关掉）。
+3. **反 CSRF**：任一非 GET 缺 `X-Naruto-Request: 1` 必须 403 `missing_request_header`；带不允许的 `Origin` 必须 403 `origin_rejected`；响应不得出现 `Access-Control-Allow-Origin`。
+4. **`local_only` 反代头**：带 `X-Forwarded-For`（**含空值**）、`X-Real-IP`、`Forwarded`、`Via` 任一头的请求必须要求密码；经 socket 网关/入口前缀访问一律要求密码。
+5. **免密告知**：`off` 下四处必须同时存在 —— 面板概览页常驻提示条（不可关闭）、自检页明确项、`GET /api/config.auth_warning` 字段、启动日志 `warn` 行；文案须含「任何能打开该入口的人都能操作本应用」。
+6. **secret 0600 不因免密消失**：三态下 `initial_password.txt`/`auth.json` 只要存在就必须 0600；`off` 下不存在时自检须显示「未生成」而非报错。
+
+> 2026-12-16 已知未闭环（本条写进记录，不许悄悄略过）：当前实现里 `local_only` 把**空值** `X-Forwarded-For:`
+> 当作「没有经过反代」而放行（负控 NC-A2 实测 `GET /api/config` → 200，应为 401）。
+> 后端在 `feat/impl-core-2` 按 `is_local_direct` 收紧后，本项须复测转 PASS。
+
 ## 3. 阶段 5 出口条件（缺一不可）
 
 1. run7–run13 逐项有 `record.json` 且经我独立复核（每项 `review_status=confirmed`）；
@@ -149,7 +179,8 @@ cat "$DEST/VERSION"
 3. `config_callback` 有 PASS 结论，或产品经理书面裁定并记入 AC（BLOCKED 不得直接进终版）；
 4. D21 三个时点的 secret 0600 记录齐全；
 5. S13b：真实二维码短时流转（TTL ≤120s）、截图脱敏、14 天/500MB 保留策略在真机复测；
-6. 任一步 FAIL/BLOCKED 未闭环 → **终版不得交付**（不是「先发再修」）。
+6. **run14 认证矩阵三态全格符合期望**，加严/降级/反 CSRF/反代头/免密告知五组正反例全过；
+7. 任一步 FAIL/BLOCKED 未闭环 → **终版不得交付**（不是「先发再修」）。
 
 ## 4. 我可以自动化的部分
 

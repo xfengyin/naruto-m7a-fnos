@@ -183,6 +183,11 @@ jobs:
           grep -q "fail=0" /tmp/gate-nc.txt || {
             echo "::error::负控存在失败项"; exit 1; }
 
+      - name: Check CI summary wiring
+        # 断言除 summary 外的每个 job 都被 summary 的 needs 与判定覆盖，
+        # 防止「新加 job 忘了接线」造成它红了也挡不住合并（测试工程师提的假绿点）。
+        run: python scripts/check_ci_summary.py
+
       - name: Port unit tests (node)
         # 前端端口校验单测随面板资产一起进仓；面板尚未合入 main 时如实跳过并打印原因。
         run: |

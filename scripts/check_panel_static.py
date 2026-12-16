@@ -17,6 +17,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from panel_rules import iter_assets, scan_line  # noqa: E402  共享规则，避免两处漂移
+
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent / "panel"
 SUFFIXES = {".html", ".htm", ".js", ".mjs", ".css", ".svg"}
 
@@ -31,20 +35,6 @@ HARDCODED_ORIGIN = re.compile(
 )
 
 
-def iter_assets(root: Path) -> tuple[list[Path], list[Path]]:
-    """返回 (待检查文件, 被豁免文件)。"""
-    if not root.is_dir():
-        return [], []
-    checked: list[Path] = []
-    skipped: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SUFFIXES:
-            continue
-        parts = set(path.relative_to(root).parts[:-1])
-        (skipped if parts & EXCLUDED_DIRS else checked).append(path)
-    return checked, skipped
-
-
 def check_file(path: Path) -> list[str]:
     """对单个文件跑规则，返回问题列表。"""
     findings: list[str] = []
@@ -55,6 +45,7 @@ def check_file(path: Path) -> list[str]:
     for lineno, line in enumerate(text.splitlines(), start=1):
         if HARDCODED_ORIGIN.search(line):
             findings.append(f"{path}:{lineno}: 写死了主机与端口，端口必须由服务端配置提供")
+        findings.extend(scan_line(path, lineno, line))  # 裸端口 / 端口赋值 / 敏感物实值
     return findings
 
 
@@ -71,7 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PANEL-SKIP-ASSET: {skipped_asset}（开发工具目录，不参与发布界面检查）")
 
     if not assets:
-        print("PANEL-SKIP: 面板前端资产为 0（#12 实现后本检查自动生效）")
+        if root.is_dir():
+            print("PANEL-FAIL: 面板目录存在但发布资产为 0（资产被移动/删除，或打包漏文件）")
+            return 1
+        print("PANEL-SKIP: 面板目录不存在，本检查不适用（纯后端变更）")
         return 0
 
     findings: list[str] = []

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>首次启动 · 火影日常小助手</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!--
+  首启页：初始密码只在这里显示一次。
+  - `__INITIAL_PASSWORD_PLACEHOLDER__` 由面板服务在首次启动时替换成真实初始密码，只渲染一次；
+  - 用户点「我已记录，继续」后服务端把该页置为不可再用（再次访问返回登录页），
+    并把 initial_password.txt 权限收紧为 0600；
+  - 本页不写 localStorage / sessionStorage，不请求任何外部资源。
+-->
+<div class="auth">
+  <div class="card">
+    <h1>首次启动</h1>
+    <p>这是面板的初始密码，<strong>只显示这一次</strong>。请立即记录，登录后马上修改。</p>
+    <div class="pw mono" id="pw">__INITIAL_PASSWORD_PLACEHOLDER__</div>
+    <div class="row" style="margin:10px 0 14px">
+      <button class="btn" type="button" id="copy">复制</button>
+      <span class="hint">页面关闭后不再显示</span>
+    </div>
+    <button class="btn primary" type="button" id="ack" style="width:100%">我已记录，去登录</button>
+    <div class="err" id="err" role="alert"></div>
+  </div>
+</div>
+<script type="module">
+const pwEl = document.getElementById("pw");
+const errBox = document.getElementById("err");
+const ack = document.getElementById("ack");
+
+document.getElementById("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(pwEl.textContent.trim());
+    ack.textContent = "已复制，去登录";
+  } catch {
+    errBox.textContent = "复制失败，请手动选中密码复制。";
+  }
+});
+
+ack.addEventListener("click", async () => {
+  ack.disabled = true;
+  try {
+    await fetch("/api/auth/first-run-ack", { method: "POST", credentials: "same-origin" });
+  } catch {
+    /* 通知失败也允许继续：服务端在首次渲染后本就不再返回该页 */
+  }
+  location.replace("login.html");
+});
+</script>
+</body>
+</html>

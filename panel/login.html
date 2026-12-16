@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>登录 · 火影日常小助手</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="auth">
+  <form class="card" id="login-form" autocomplete="on">
+    <h1>火影日常小助手</h1>
+    <p>面板已开启登录保护，请输入密码。初始密码在首次启动时显示过一次，登录后可在「设置」里修改。</p>
+    <input type="text" name="username" autocomplete="username" value="naruto-panel" hidden>
+    <label class="field">
+      <span class="lb">面板密码</span>
+      <input type="password" id="password" name="password" autocomplete="current-password" autofocus required>
+    </label>
+    <button class="btn primary" type="submit" style="width:100%" id="submit">进入</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+</div>
+<script type="module">
+import { api, ApiError } from "./assets/api.js";
+
+const form = document.getElementById("login-form");
+const errBox = document.getElementById("err");
+const submit = document.getElementById("submit");
+const params = new URLSearchParams(location.search);
+const next = params.get("next") || "";
+
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  errBox.textContent = "";
+  const password = document.getElementById("password").value;
+  if (!password) {
+    errBox.textContent = "请输入密码。";
+    return;
+  }
+  submit.disabled = true;
+  try {
+    // 登录接口未在 api.js 里暴露（不属于常规数据请求），单独调用避免污染契约
+    const res = await fetch("api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (res.status === 429) {
+      errBox.textContent = "尝试次数过多，请稍后再试。";
+      return;
+    }
+    if (!res.ok) {
+      errBox.textContent = "密码不正确。";
+      return;
+    }
+    location.replace(next && next.startsWith("#") ? "index.html" + next : "index.html");
+  } catch (err) {
+    errBox.textContent =
+      err instanceof ApiError ? err.message : "连不上面板服务，请确认服务在运行。";
+  } finally {
+    submit.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

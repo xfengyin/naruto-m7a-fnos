@@ -270,14 +270,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         平台网关**不剥前缀**（实测 ClaudeCode/meowtv 的 socket 只认 `/app/<name>/`），
         所以带前缀与不带前缀两种都要能服务；归一化只在这里做一次，其它路由不要各自判断。
 
-        前缀有两个形态：平台注册用的短横线 `GATEWAY_PREFIX`（如 `/app/com-naruto-fnos`）
-        与 0.1.3 及更早遗留的点号 `LEGACY_GATEWAY_PREFIX`（网关不注册、仅直连/旧缓存）。
+        前缀只有平台注册的短横线形态 `GATEWAY_PREFIX`（`/app/com-naruto-fnos`）；
+        0.1.3 及更早的点号前缀不被网关注册、直连层也不保留（架构裁定，不留双前缀攻击面）。
         """
         raw = urlparse(self.path).path
-        for prefix in (gateway.GATEWAY_PREFIX, gateway.LEGACY_GATEWAY_PREFIX):
-            if raw == prefix or raw.startswith(prefix + "/"):
-                stripped = raw[len(prefix) :]
-                return stripped or "/"
+        prefix = gateway.GATEWAY_PREFIX
+        if raw == prefix or raw.startswith(prefix + "/"):
+            stripped = raw[len(prefix) :]
+            return stripped or "/"
         return raw
 
     def _redirect_entry_without_slash(self) -> bool:
@@ -285,25 +285,23 @@ class PanelHandler(BaseHTTPRequestHandler):
 
         用户经 FNOS 网关打开入口（不带结尾斜杠）时，页面 200 返回但 `index.html` 的
         相对路径 `assets/app.js` 会被解析到 `/app/assets/…` → 404 白屏。
-        这里只对**精确等于**任一网关前缀（短横线/点号）的 GET/HEAD 发 301 到带斜杠版本
-        （保留 query）；带尾斜杠、其它路径、非 GET/HEAD 一律不动，CSRF/认证等安全语义不变。
+        这里只对**精确等于** GATEWAY_PREFIX 的 GET/HEAD 发 301 到带斜杠版本（保留 query）；
+        带尾斜杠、其它路径、非 GET/HEAD 一律不动，CSRF/认证等安全语义不变。
         """
         parsed = urlparse(self.path)
-        for prefix in (gateway.GATEWAY_PREFIX, gateway.LEGACY_GATEWAY_PREFIX):
-            if parsed.path != prefix:
-                continue
-            target = prefix + "/"
-            if parsed.query:
-                target += "?" + parsed.query
-            self.send_response(301)
-            self.send_header("Location", target)
-            self.send_header("Content-Length", "0")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            return True
-        return False
+        if parsed.path != gateway.GATEWAY_PREFIX:
+            return False
+        target = gateway.GATEWAY_PREFIX + "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        self.send_response(301)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        return True
 
     def do_HEAD(self) -> None:
         """HEAD：入口无尾斜杠同样 301；其它路径维持默认 501（行为不变）。"""

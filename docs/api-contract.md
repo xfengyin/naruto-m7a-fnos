@@ -20,9 +20,11 @@
 > （tgpa 实证 `com.tencent.tgpa.turborxnas` → `/app/com-tencent-tgpa-turborxnas`；cn.scnet.client
 > → `/app/cn-scnet-client`）。带点前缀（`/app/com.naruto.fnos`）不会被 trim_http_cgi 注册
 > （info.log：`has socket prefix [...] but it is not valid`），门户点开即网关 404 —— 0.1.3 事故。
-> 因此 `base_path` 恒为短横线 `/app/com-naruto-fnos`；面板同时兼容点号前缀（0.1.3 及更早的
-> 直连/旧缓存），归一化只在 `_normalized_path` 一处。ui/config 的 `url` 带尾斜杠
-> （`/app/com-naruto-fnos/`，仿 tgpa），且精确无尾斜杠入口 301 补斜杠。
+> 因此 `base_path` 恒为短横线 `/app/com-naruto-fnos`；**统一只认短横线、不保留点号兼容**
+> （架构裁定，不留双前缀攻击面），归一化只在 `_normalized_path` 一处。ui/config 的 `url` 带尾斜杠
+> （`/app/com-naruto-fnos/`，仿 tgpa），且精确无尾斜杠入口 301 补斜杠。安装方式为**卸载→重装**
+> （升级不保证 trim_sac 重写 sacentry 的 gateway 字段），装完等 CGI 全量重扫出现
+> `upstream register [/app/com-naruto-fnos]` 注册行才算入口通。
 
 | 决策 | 定稿 |
 | --- | --- |

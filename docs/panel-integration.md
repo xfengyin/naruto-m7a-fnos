@@ -70,12 +70,14 @@
 不被 trim_http_cgi 注册（info.log：`has socket prefix [...] but it is not valid`），门户点开即
 网关 404 Not Found，请求到不了面板。
 
-因此（0.1.4 起）：
+因此（0.1.4 起，架构裁定）：
 - `gateway.GATEWAY_PREFIX = /app/com-naruto-fnos`（平台注册形态）；`base_path` 恒为它；
-- 面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥短横线前缀，并**同时兼容**
-  点号 `LEGACY_GATEWAY_PREFIX = /app/com.naruto.fnos`（0.1.3 及更早的直连/旧缓存）；
-- 精确无尾斜杠入口（两种前缀）都 301 补斜杠，避免相对资源解析错位（Not Found 的另一半）；
+- 面板在**同一个归一化点**（`PanelHandler._normalized_path`）剥短横线前缀；
+  **不保留点号前缀兼容**（`/app/com.naruto.fnos` 平台层永远 404、直连层也 404，不留双前缀攻击面）；
+- 精确无尾斜杠入口（短横线形态）301 补斜杠，避免相对资源解析错位（Not Found 的另一半）；
 - ui/config：`gatewayPrefix=/app/com-naruto-fnos`、`url=/app/com-naruto-fnos/`（带尾斜杠，仿 tgpa）。
+- 安装方式：**应用中心卸载 → 重装**（升级不保证 trim_sac 重写 sacentry 的 gateway 字段）；装完等
+  CGI 下一轮全量重扫或手动触发，确认出现 `upstream register [/app/com-naruto-fnos]` 注册行才算入口通。
 
 红线：剥前缀**不放宽**认证与 CSRF —— 经网关（unix 传输）仍判非本机直连，写请求仍必须带
 `X-Naruto-Request: 1`。

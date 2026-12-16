@@ -13,7 +13,7 @@ cn.scnet.client → `/app/cn-scnet-client`、clash → `/app/clash-for-fnos` 同
 `/app/com.naruto.fnos` 的 socket 应用会被 trim_http_cgi 全量重扫**跳过不注册**（info.log：
 `app name [com.naruto.fnos] has socket prefix [/app/com.naruto.fnos] but it is not valid`），
 门户点开即网关 404。因此本模块的 GATEWAY_PREFIX 必须是**短横线形态**（不再由 APPNAME 推导），
-并保留 LEGACY_GATEWAY_PREFIX 兼容旧点号入口（直连/缓存场景）。
+且统一只认短横线、不保留点号兼容（架构裁定）。
 
 因此本模块只定义常量，`app/ui/config`、面板监听、CI 交叉校验都从这里取，避免「配置写了
 panel.sock、代码没建」这类漂移。
@@ -27,9 +27,10 @@ from pathlib import Path
 APPNAME = "com.naruto.fnos"
 GATEWAY_SOCKET_NAME = "panel.sock"
 # 平台网关合法形态：带点 appname → 前缀用短横线（tgpa/cn.scnet.client/clash 实证）。
+# 0.1.3 事故：点号前缀 /app/com.naruto.fnos 不被 trim_http_cgi 注册，门户点开即网关 404。
+# 架构裁定（2026-12-16）：统一只认短横线，不保留点号兼容（平台层点号永远 404，
+# 直连层也不留双前缀攻击面）；_normalized_path 只剥 GATEWAY_PREFIX 一处。
 GATEWAY_PREFIX = "/app/com-naruto-fnos"
-# 0.1.3 及更早用的点号前缀：网关不注册它，但面板仍接受（直连/旧缓存），归一化在同一处做。
-LEGACY_GATEWAY_PREFIX = "/app/com.naruto.fnos"
 SOCKET_MODE = 0o660
 # nginx worker 是 `user www-data;`，`/app/` 经 trim_http_cgi 转发；已装 `cn.scnet.client/app.sock`
 # 就是 `660 root:www-data` —— 反代侧真实连接身份是 www-data，所以组必须给 www-data。

@@ -31,7 +31,6 @@ APPNAME = "com.naruto.fnos"
 STATE_FILENAME = "install_state.json"
 LOG_FILENAME = "lifecycle.log"
 SECRET_FILENAMES = ("initial_password.txt", "auth.json")
-NOTE = "spike lifecycle test package; no business tasks"
 
 MODE_FRESH = "fresh"
 MODE_REPEAT = "repeat"
@@ -97,14 +96,15 @@ def snapshot_of(state: dict[str, Any]) -> dict[str, str] | None:
 
 
 def base_state(appname: str, version: str, installed_at: str, data_dir: Path) -> dict[str, Any]:
-    """新安装记录的最小字段集。"""
+    """新安装记录的最小字段集。
+
+    0.1.4 起不再写入 spike/note（0.1.3 及更早 spike 包的遗留非平台字段；架构裁定清理）。
+    """
     return {
         "appname": appname,
         "version": version,
         "installed_at": installed_at,
         "data_dir": str(data_dir),
-        "spike": True,
-        "note": NOTE,
     }
 
 
@@ -193,8 +193,9 @@ def upgrade(
 
     if snap_version and snap_installed:
         state.update({"appname": appname, "version": version, "data_dir": str(data_dir)})
-        state.setdefault("spike", True)
-        state.setdefault("note", NOTE)
+        # 0.1.4 起清理 spike 包的遗留非平台字段（架构裁定；平台不读它，仅保持干净）。
+        state.pop("spike", None)
+        state.pop("note", None)
         if snap_version != version:
             state["installed_at"] = snap_installed
             state["upgraded_from"] = snap_version

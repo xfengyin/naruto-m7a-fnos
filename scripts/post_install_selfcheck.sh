@@ -9,9 +9,8 @@
 #   2) install_state.json 为 fresh（upgraded_from / previous_install / uninstalled_at 全空）
 #   3) panel.sock 存在、类型 socket、权限 0660 或 0666、属组含 www-data（或 0666 兜底）
 #   4) panel.sock 与 127.0.0.1:<port> 都在 LISTEN
-#   5) 网关前缀可用：短横线主形态 /app/com-naruto-fnos/ 与点号兼容 /app/com.naruto.fnos/
-#      都 200，两条 /api/config 的 base_path 都是 /app/com-naruto-fnos
-#      （平台对带点前缀不注册——0.1.3 事故；点号只保留面板侧兼容）
+#   5) 网关前缀可用：短横线主形态 /app/com-naruto-fnos/ 与 /api/config 的 base_path
+#      都是 /app/com-naruto-fnos（平台对带点前缀不注册——0.1.3 事故；统一短横线）
 #   6) 精确无尾斜杠入口 301 -> 带尾斜杠（相对资源基准，Not Found 白屏的另一半）
 #   7) secret 文件 0600（只 stat，不读内容）
 #
@@ -22,7 +21,6 @@ APP="com.naruto.fnos"
 DEST="${1:-/vol1/@appcenter/$APP}"
 DATA="/vol1/@appdata/$APP"
 PREFIX="/app/com-naruto-fnos"      # 平台注册形态（短横线）
-LEGACY="/app/com.naruto.fnos"      # 0.1.3 及更早遗留（面板兼容，网关不注册）
 
 FAIL=0
 say() { printf '%s %s\n' "$1" "$2"; }
@@ -106,10 +104,10 @@ else
     bad "127.0.0.1:$PORT 未在 LISTEN"
 fi
 
-# 5) 网关前缀（关键）：短横线主形态 + 点号兼容，都要 200，base_path 都应是短横线
+# 5) 网关前缀（关键）：短横线主形态 + 不带前缀都要 200，base_path 应是短横线
 if [ -S "$SOCK" ]; then
     TMPOUT=$(mktemp)
-    for path in "$PREFIX/" "$PREFIX/api/config" "$LEGACY/" "$LEGACY/api/config"; do
+    for path in "$PREFIX/" "$PREFIX/api/config"; do
         code=$(curl -s -o "$TMPOUT" -w '%{http_code}' --unix-socket "$SOCK" \
                     -H "Host: localhost" "http://localhost$path" --max-time 5 2>/dev/null)
         if [ "$code" = "200" ]; then
@@ -133,17 +131,15 @@ fi
 
 # 6) 精确无尾斜杠入口必须 301 -> 带尾斜杠（相对资源基准；0.1.3 Not Found 的另一半）
 if [ -S "$SOCK" ]; then
-    for prefix in "$PREFIX" "$LEGACY"; do
-        out=$(curl -s -D - -o /dev/null --unix-socket "$SOCK" -H "Host: localhost" \
-                    "http://localhost$prefix" --max-time 5 2>/dev/null)
-        code=$(printf '%s' "$out" | head -1 | awk '{print $2}')
-        loc=$(printf '%s' "$out" | grep -i '^location:' | tr -d '\r' | awk '{print $2}')
-        if [ "$code" = "301" ] && [ "$loc" = "$prefix/" ]; then
-            ok "GET $prefix -> 301 Location=$prefix/"
-        else
-            bad "GET $prefix -> $code Location=$loc（应为 301 -> $prefix/；无尾斜杠会白屏）"
-        fi
-    done
+    out=$(curl -s -D - -o /dev/null --unix-socket "$SOCK" -H "Host: localhost" \
+                "http://localhost$PREFIX" --max-time 5 2>/dev/null)
+    code=$(printf '%s' "$out" | head -1 | awk '{print $2}')
+    loc=$(printf '%s' "$out" | grep -i '^location:' | tr -d '\r' | awk '{print $2}')
+    if [ "$code" = "301" ] && [ "$loc" = "$PREFIX/" ]; then
+        ok "GET $PREFIX -> 301 Location=$PREFIX/"
+    else
+        bad "GET $PREFIX -> $code Location=$loc（应为 301 -> $PREFIX/；无尾斜杠会白屏）"
+    fi
 fi
 
 # 7) secret 0600

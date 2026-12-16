@@ -79,7 +79,9 @@ def _forbidden_hits(name: str) -> list[str]:
     return [part for part in FORBIDDEN_PARTS if part in lowered]
 
 
-def check(path: Path, expect_version: str | None) -> tuple[bool, dict[str, object]]:
+def check(
+    path: Path, expect_version: str | None, entry_mode: str = "socket"
+) -> tuple[bool, dict[str, object]]:
     """跑全部检查，返回 (是否通过, 摘要)。"""
     report: dict[str, object] = {"fpk": str(path)}
     problems: list[str] = []
@@ -163,10 +165,24 @@ def check(path: Path, expect_version: str | None) -> tuple[bool, dict[str, objec
                     "accessPerm": access,
                     "type": node.get("type"),
                 }
-                if node.get("gatewayPrefix") != GATEWAY_PREFIX:
-                    problems.append(
-                        f"ui/config gatewayPrefix 应为 {GATEWAY_PREFIX}，实际 {node.get('gatewayPrefix')}"
-                    )
+                if entry_mode == "socket":
+                    if node.get("gatewayPrefix") != GATEWAY_PREFIX:
+                        problems.append(
+                            f"ui/config gatewayPrefix 应为 {GATEWAY_PREFIX}，实际 {node.get('gatewayPrefix')}"
+                        )
+                    if not node.get("gatewaySocket"):
+                        problems.append("ui/config 缺 gatewaySocket（socket 入口模式必需）")
+                else:  # port 回退模式
+                    if node.get("protocol") != "http":
+                        problems.append(
+                            f"port 模式 ui/config protocol 应为 http，实际 {node.get('protocol')!r}"
+                        )
+                    if node.get("port") != "${port}":
+                        problems.append(
+                            f"port 模式 ui/config port 应为 ${{port}}，实际 {node.get('port')!r}"
+                        )
+                    if node.get("gatewayPrefix") or node.get("gatewaySocket"):
+                        problems.append("port 模式不应带 gatewayPrefix/gatewaySocket")
                 if not isinstance(access, str):
                     problems.append(
                         f"ui/config control.accessPerm 必须是字符串（editable/readonly/hidden），实际 {access!r}"
@@ -235,6 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("fpk", nargs="?", default=None, help="FPK 文件路径（--self-test 时可省）")
     parser.add_argument("--expect-version", default=None, help="期望的 app/VERSION")
     parser.add_argument("--self-test", action="store_true", help="自证：坏包必须被拒")
+    parser.add_argument(
+        "--entry-mode", choices=("socket", "port"), default="socket", help="入口形态"
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -247,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FPK-VERIFY: FAIL 文件不存在：{path}")
         return 1
 
-    ok, report = check(path, args.expect_version)
+    ok, report = check(path, args.expect_version, args.entry_mode)
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     if ok:
         print(f"FPK-VERIFY: PASS（{report['size_bytes']} bytes，sha256={report['sha256']}）")

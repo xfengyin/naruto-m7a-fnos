@@ -14,7 +14,6 @@ import pytest
 from naruto_fnos import app as app_module
 from naruto_fnos.driver.chromium import ChromiumDriver
 from naruto_fnos.panel.server import serve_in_thread
-from naruto_fnos.scheduler import runner
 from naruto_fnos.session import layers
 from naruto_fnos.session.probe import SessionProbe
 

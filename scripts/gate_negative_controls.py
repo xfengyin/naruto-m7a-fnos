@@ -455,7 +455,7 @@ def scan_panel_assets(root: Path) -> list[str]:
     """发布资产扫描：规则来自 scripts/panel_rules.py（单一来源）。"""
     if not root.is_dir():
         return []
-    return scan_tree(root)
+    return [str(item) for item in scan_tree(root)]
 
 
 def scan_dirty_sample(root: Path) -> list[str]:
@@ -465,7 +465,7 @@ def scan_dirty_sample(root: Path) -> list[str]:
     (planted / "bad.js").write_text(
         'const PORT = 8090;\nconst ck = "naruto_session=0123456789abcdef";\n', encoding="utf-8"
     )
-    return scan_tree(planted)
+    return [str(item) for item in scan_tree(planted)]
 
 
 def check_hygiene(report: Report) -> None:
